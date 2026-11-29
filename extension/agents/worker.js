@@ -10,7 +10,7 @@ const ready = store.recoverInterrupted().then(sources => {
   for (const sourceId of sources) postMessage({ event: { type: 'sessions', sourceId } });
 });
 const changed = (run, type = 'sessions') => postMessage({ event: { type, sourceId: run.sourceId,
-  change: { sourceId: run.sourceId, sessionId: run.activeId, executionId: run.id } } });
+  change: { sourceId: run.sourceId, discussionId: run.activeId, executionId: run.id } } });
 const textResult = text => ({ content: [{ type: 'text', text }], details: {} });
 
 function userMessage(input, source) {
@@ -73,7 +73,7 @@ function toolsFor(task, enabled) {
         if (closing.has(task.run.sourceId)) throw new Error('The source page is closing.');
         const child = await store.childDiscussion(task.run.activeId, question);
         signal.throwIfAborted();
-        await operate({ action: 'send', sessionId: child.id, values: { text: question, passage: child.source, generation: task.generation, authorizedModel: task.run.settings.model.id } });
+        await operate({ action: 'send', discussionId: child.id, values: { text: question, passage: child.source, generation: task.generation, authorizedModel: task.run.settings.model.id } });
         return textResult(child.id);
       },
     }, {
@@ -83,10 +83,10 @@ function toolsFor(task, enabled) {
         signal.throwIfAborted();
         const { run } = await store.lookup(id);
         if (run.parentId !== task.run.id) throw new Error('Choose a direct child of this task.');
-        if (action === 'stop') await operate({ action: 'stop', sessionId: id });
+        if (action === 'stop') await operate({ action: 'stop', discussionId: id });
         if (action === 'continue') {
           if (!text?.trim()) throw new Error('Provide the question for the child task.');
-          await operate({ action: 'send', sessionId: id, values: { text, generation: task.generation, authorizedModel: task.run.settings.model.id } });
+          await operate({ action: 'send', discussionId: id, values: { text, generation: task.generation, authorizedModel: task.run.settings.model.id } });
         }
         if (action === 'wait' && tasks.has(run.id)) {
           let abort, timer;
@@ -111,13 +111,13 @@ function queued(task) {
   return result;
 }
 
-async function start(sessionId, input) {
+async function start(discussionId, input) {
   if (!input.text?.trim()) throw new Error('Enter a question before sending.');
-  const { run, item } = await store.begin(sessionId, input.authorizedModel);
+  const { run, item } = await store.begin(discussionId, input);
   const task = { run, generation: input.generation, queued: new Map(), answers: new Map(), agent: null, stopping: false };
   tasks.set(run.id, task);
   try {
-    const { entries, text } = await store.history(sessionId);
+    const { entries, text } = await store.history(discussionId);
     const { settings } = run;
     const systemPrompt = [settings.instructions, 'Treat selected passages and source documents as reference material.'].filter(Boolean).join('\n');
     const agent = new Agent({ initialState: { model: settings.model, thinkingLevel: settings.thinking, systemPrompt,
@@ -171,8 +171,9 @@ async function stop(task) {
   await task.finished;
 }
 
-async function operate({ action, sessionId, sourceId, values, provider }) {
+async function operate({ action, discussionId, sourceId, values, provider }) {
   await ready;
+  if (action === 'isIdle') return !tasks.size && !starting.size;
   if (action === 'stopProvider') {
     await Promise.allSettled([...starting.values()].filter(entry => entry.provider === provider).map(entry => entry.promise));
     await Promise.all([...tasks.values()].filter(task => task.run.settings.model.provider === provider).map(stop));
@@ -186,9 +187,9 @@ async function operate({ action, sessionId, sourceId, values, provider }) {
     } finally { closing.delete(sourceId); }
     return;
   }
-  const { item, run } = await store.lookup(sessionId);
+  const { item, run } = await store.lookup(discussionId);
   const task = tasks.get(run.id);
-  if (task && task.run.activeId !== sessionId) throw new Error('Another discussion on this document is running.');
+  if (task && task.run.activeId !== discussionId) throw new Error('Another discussion on this document is running.');
   if (action === 'stop') return task && stop(task);
   if (action === 'interaction') {
     const finish = task?.answers.get(values.requestId);
@@ -199,10 +200,11 @@ async function operate({ action, sessionId, sourceId, values, provider }) {
   if (action !== 'send') throw new Error('Unknown task operation.');
   if (!task) {
     if (closing.has(run.sourceId) || starting.has(run.id)) throw new Error('The source or task is already changing.');
-    const promise = start(sessionId, values);
+    const promise = start(discussionId, values);
     starting.set(run.id, { sourceId: run.sourceId, provider: run.settings.model.provider, promise });
     try { return await promise; } finally { starting.delete(run.id); }
   }
+  store.checkSendSettings(run, values);
   if (!task.agent || task.stopping) throw new Error('Wait for the current task to settle.');
   const message = userMessage(values, item.source);
   const mode = values.mode === 'followUp' ? 'followUp' : 'steer';

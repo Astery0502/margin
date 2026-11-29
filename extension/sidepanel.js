@@ -1,14 +1,19 @@
-import { tabSource } from './pdf/urls.js';
+import { PiBrowser } from './client.js';
+import { discussionActions } from './discussions/actions.js';
+import { loadConversation } from './discussions/view.js';
+import { tabSource } from './sources/urls.js';
 import { bindIconHints } from './sidepanel/icon-hints.js';
 import { discussionDirectory } from './sidepanel/directory.js';
 
+const { id: windowId } = await chrome.windows.getCurrent();
+PiBrowser.bindPanelWindow(windowId);
 const $ = id => document.getElementById(id);
 const context = { activeId: null, activeSourceId: null, relatedId: null, pageId: null, pageTitle: '' };
 const hideIconHint = bindIconHints($('icon-hint'));
 const directory = discussionDirectory(context, { openDiscussion, setView, feedback });
 const threadActions = $('thread-actions');
 threadActions.innerHTML = discussionActions.buttons({ compactHints: true });
-const conversation = new PiConversation($('conversation'), { actions: threadActions, onRender: renderThread });
+let conversation;
 let navigation = 0;
 let relatedRevision = 0;
 let initialized = false;
@@ -53,7 +58,7 @@ function showRelated(id) {
 
 function backToList() {
   navigation++;
-  conversation.hide();
+  conversation?.hide();
   setView('list');
   sourceCard(false);
   directory.enter();
@@ -61,9 +66,19 @@ function backToList() {
   (entry?.checkVisibility() ? entry : $('scope').querySelector(':checked')).focus({ preventScroll: true });
 }
 
-async function showDiscussion(id, { activate = false, relatedId = null } = {}) {
+// A panel closed before accepting the draft leaves it available on reopen.
+async function receiveHandoff(id, handoffId) {
+  await navigator.locks.request(`margin-handoff/${windowId}/${id}`, async () => {
+    const handoff = await PiBrowser.request('panelInput', { discussionId: id, handoffId });
+    if (!handoff) return;
+    conversation.acceptInput(id, handoff.input);
+    await PiBrowser.request('acceptPanelInput', { discussionId: id, handoffId: handoff.id });
+  });
+}
+
+async function showDiscussion(id, { activate = false, relatedId = null, handoffId } = {}) {
   const epoch = ++navigation;
-  conversation.hide();
+  conversation?.hide();
   context.activeId = id;
   showRelated(relatedId);
   sourceCard(false);
@@ -73,10 +88,14 @@ async function showDiscussion(id, { activate = false, relatedId = null } = {}) {
   setView('thread');
   if (activate) $('list-toggle').focus();
   try {
-    if (activate) await PiBrowser.request('activate', { sessionId: id });
+    if (activate) await PiBrowser.request('activate', { discussionId: id });
     if (epoch !== navigation) return;
-    const input = await PiBrowser.request('panelInput', { sessionId: id });
-    conversation.acceptInput(id, input);
+    if (!conversation) {
+      const { PiConversation } = await loadConversation();
+      if (epoch !== navigation) return;
+      conversation = new PiConversation($('conversation'), { client: PiBrowser, actions: threadActions, onRender: renderThread });
+    }
+    await receiveHandoff(id, handoffId);
     if (epoch !== navigation) return;
     await conversation.show(id);
     if (epoch === navigation) feedback('');
@@ -94,7 +113,7 @@ function openDiscussion(id) {
 function forgetDiscussion() {
   navigation++;
   context.activeId = context.activeSourceId = null;
-  conversation.hide();
+  conversation?.hide();
   if (document.body.dataset.view === 'thread') backToList();
 }
 
@@ -118,7 +137,7 @@ async function load() {
 }
 
 async function currentPage() {
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const [tab] = await chrome.tabs.query({ active: true, windowId });
   const id = tabSource(tab);
   const changed = context.pageId !== id;
   const title = tab?.title || (id && new URL(id).hostname) || '';
@@ -132,15 +151,15 @@ async function currentPage() {
 
 const unsubscribe = PiBrowser.subscribe(event => {
   if (event.type === 'removed' || event.type === 'sessions') {
-    const removed = event.type === 'removed' ? event.sessionIds : event.change?.deleted ? event.change.sessionIds || [event.change.sessionId] : [];
+    const removed = event.type === 'removed' ? event.discussionIds : event.change?.deleted ? event.change.discussionIds || [event.change.discussionId] : [];
     if (removed.includes(context.relatedId)) showRelated(null);
     if (removed.includes(context.activeId)) forgetDiscussion();
     directory.changed(event.sourceId || event.change?.sourceId, removed);
   } else if (event.type === 'panel-session') {
     initialized = true;
-    showDiscussion(event.sessionId).catch(error => feedback(error.message, true));
+    showDiscussion(event.discussionId, { handoffId: event.handoffId }).catch(error => feedback(error.message, true));
   } else if (event.type === 'related') {
-    showRelated(event.sessionId);
+    showRelated(event.discussionId);
     directory.render();
   } else if (event.type === 'connection') load();
 });
@@ -149,13 +168,14 @@ $('conversation').addEventListener('pi-conversation-forked', event => openDiscus
 $('list-toggle').addEventListener('click', backToList);
 $('source-toggle').addEventListener('click', () => sourceCard($('source-card').hidden));
 $('settings').addEventListener('click', () => PiBrowser.request('settings').catch(error => feedback(error.message, true)));
-const tabUpdated = (_id, change, tab) => { if (tab.active && (change.url || change.title || change.status === 'complete')) currentPage(); };
-chrome.tabs.onActivated.addListener(currentPage);
+const tabActivated = info => { if (info.windowId === windowId) currentPage(); };
+const tabUpdated = (_id, change, tab) => { if (tab.windowId === windowId && tab.active && (change.url || change.title || change.status === 'complete')) currentPage(); };
+chrome.tabs.onActivated.addListener(tabActivated);
 chrome.tabs.onUpdated.addListener(tabUpdated);
 window.addEventListener('pagehide', () => {
   unsubscribe();
-  conversation.dispose();
-  chrome.tabs.onActivated.removeListener(currentPage);
+  conversation?.dispose();
+  chrome.tabs.onActivated.removeListener(tabActivated);
   chrome.tabs.onUpdated.removeListener(tabUpdated);
 });
 currentPage().catch(error => feedback(error.message, true));

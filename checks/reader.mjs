@@ -89,6 +89,15 @@ try {
   await reader.mouse.down();
   await reader.mouse.move(rect.x + rect.width - 1, rect.y + rect.height / 2, { steps: 12 });
   await reader.mouse.up();
+  const tabId = await reader.evaluate(async () => (await chrome.tabs.getCurrent()).id);
+  const menu = await worker.evaluate(id => chrome.tabs.sendMessage(id, { type: 'pi-source-content', action: 'selection' }, { frameId: 0 }), tabId);
+  assert.equal(menu.opened, true);
+  await expect(reader.getByRole('textbox', { name: 'Discussion draft' })).toBeVisible();
+  await reader.keyboard.press('Escape');
+  await reader.mouse.move(rect.x + 1, rect.y + rect.height / 2);
+  await reader.mouse.down();
+  await reader.mouse.move(rect.x + rect.width - 1, rect.y + rect.height / 2, { steps: 12 });
+  await reader.mouse.up();
   await reader.getByRole('button', { name: 'Full', exact: true }).click();
   const draft = reader.getByRole('textbox', { name: 'Discussion draft' });
   await draft.fill('Why does the author make this distinction?');

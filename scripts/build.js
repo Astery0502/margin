@@ -3,7 +3,6 @@ import { execFileSync } from 'node:child_process';
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
-import { messageAssets, interactionAssets, mathAssets } from '../shared/message-assets.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const manifest = JSON.parse(await readFile(resolve(root, 'extension/manifest.json'), 'utf8'));
@@ -19,20 +18,25 @@ async function assemble(destination, downloads) {
     ['web/images', 'images'], ...['cmaps', 'standard_fonts', 'wasm', 'iccs'].map(dir => [dir, dir]),
   ]) await cp(resolve(pdfjs, source), resolve(pdf, name), { recursive: true });
   await cp(resolve(pdfjs, 'LICENSE'), resolve(destination, 'LICENSE.pdfjs-dist'));
-  const scripts = [...messageAssets, ...interactionAssets];
-  await mkdir(resolve(destination, 'shared/fonts'), { recursive: true });
-  await Promise.all([...scripts, ...mathAssets].map(([name, file]) => cp(file, resolve(destination, 'shared', name))));
+  const katex = new URL('./', import.meta.resolve('katex'));
+  const mathOutput = resolve(destination, 'shared');
+  await cp(new URL('fonts/', katex), resolve(mathOutput, 'fonts'), { recursive: true });
+  await cp(new URL('katex.min.css', katex), resolve(mathOutput, 'katex.min.css'));
   for (const name of ['marked', 'dompurify', 'katex']) {
     await cp(new URL('../LICENSE', import.meta.resolve(name)), resolve(destination, 'LICENSE.' + name));
   }
   const manifestPath = resolve(destination, 'manifest.json');
-  manifest.content_scripts[0].js.unshift(...scripts.map(([name]) => 'shared/' + name));
-  manifest.web_accessible_resources = [{ resources: ['shared/katex.min.css', 'shared/fonts/*', 'pdf/reader.html'], matches: manifest.content_scripts[0].matches }];
+  manifest.web_accessible_resources = [{ resources: ['conversation.js', 'shared/katex.min.css', 'shared/fonts/*', 'pdf/reader.html'], matches: manifest.content_scripts[0].matches }];
   await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
 
   await build({
-    entryPoints: ['background.js', 'options.js'].map(name => resolve(root, 'extension', name)), outdir: destination,
+    entryPoints: ['background.js', 'options.js', 'agents/worker.js'].map(name => resolve(root, 'extension', name)),
+    outbase: resolve(root, 'extension'), outdir: destination,
     bundle: true, format: 'esm', platform: 'browser', target: 'chrome130',
+  });
+
+  await build({ entryPoints: [resolve(root, 'extension/content.js')], outfile: resolve(destination, 'content.js'),
+    bundle: true, format: 'iife', platform: 'browser', target: 'chrome130',
   });
 
   const catalogBase = import.meta.resolve('@earendil-works/pi-ai/models');
@@ -41,7 +45,7 @@ async function assemble(destination, downloads) {
   const models = [...Object.values(OPENAI_MODELS), ...Object.values(DEEPSEEK_MODELS)];
   await writeFile(resolve(destination, 'providers/catalog.json'), JSON.stringify(models));
   await build({
-    entryPoints: [resolve(root, 'extension/agents/worker.js')], outfile: resolve(destination, 'agents/worker.js'),
+    entryPoints: [resolve(root, 'extension/conversation.js')], outfile: resolve(destination, 'conversation.js'), minify: true,
     bundle: true, format: 'esm', platform: 'browser', target: 'chrome130',
   });
 

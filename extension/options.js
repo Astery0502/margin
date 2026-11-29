@@ -1,4 +1,6 @@
-import preferences from '../shared/model-preferences.cjs';
+import { PiBrowser } from './client.js';
+import { MarginModelPicker } from './model-picker.js';
+import preferences from './agents/model-preferences.js';
 import { bundledModels } from './providers/catalog.js';
 import { profiles, saveProfiles } from './agents/settings.js';
 

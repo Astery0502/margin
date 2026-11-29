@@ -1,4 +1,4 @@
-globalThis.PiExtensionUI = class {
+export class PiExtensionUI {
   static styles = `
     .extension-request{box-sizing:border-box;max-width:760px;border:1px solid #b9cdb2;border-radius:9px;padding:12px;margin:8px auto;background:#f7faf3;color:#2d4435;min-width:0}
     .extension-request h3{font:inherit;font-weight:600;margin:0 0 8px}.extension-request p{margin:0 0 8px;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -15,9 +15,9 @@ globalThis.PiExtensionUI = class {
     this.rows = new Map();
   }
 
-  render(sessionId, requests = []) {
-    if (this.sessionId !== sessionId) {
-      this.sessionId = sessionId;
+  render(discussionId, requests = []) {
+    if (this.discussionId !== discussionId) {
+      this.discussionId = discussionId;
       this.rows.clear();
       this.container.replaceChildren();
     }
@@ -25,13 +25,13 @@ globalThis.PiExtensionUI = class {
     for (const [id, row] of this.rows) if (!ids.has(id)) { row.remove(); this.rows.delete(id); }
     for (const request of requests) {
       if (this.rows.has(request.id)) continue;
-      const row = this.create(sessionId, request);
+      const row = this.create(discussionId, request);
       this.rows.set(request.id, row);
       this.container.append(row);
     }
   }
 
-  create(sessionId, request) {
+  create(discussionId, request) {
     const form = document.createElement('form');
     form.className = 'extension-request';
     const heading = document.createElement('h3');
@@ -70,8 +70,8 @@ globalThis.PiExtensionUI = class {
       error.textContent = '';
       for (const control of form.elements) control.disabled = true;
       try {
-        await this.respond(sessionId, request.id, response);
-        if (this.sessionId === sessionId) { form.remove(); this.rows.delete(request.id); }
+        await this.respond(discussionId, request.id, response);
+        if (this.discussionId === discussionId) { form.remove(); this.rows.delete(request.id); }
       } catch (failure) { error.textContent = failure.message; }
       finally {
         submitting = false;
@@ -97,4 +97,4 @@ globalThis.PiExtensionUI = class {
     form.append(error, actions);
     return form;
   }
-};
+}

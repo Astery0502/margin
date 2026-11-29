@@ -1,4 +1,6 @@
-class PiImageCapture {
+import { PiBrowser } from './client.js';
+
+export class PiImageCapture {
   constructor({ hide, resume, cancel }) {
     this.callbacks = { hide, resume, cancel };
     this.host = document.createElement('div');

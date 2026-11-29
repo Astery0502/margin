@@ -1,4 +1,4 @@
-import { documentUrlForReader } from './urls.js';
+import { documentUrlForReader } from '../sources/urls.js';
 
 const documentUrl = documentUrlForReader(location.href);
 if (!documentUrl) {

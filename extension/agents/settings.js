@@ -1,4 +1,4 @@
-import preferences from '../../shared/model-preferences.cjs';
+import preferences from './model-preferences.js';
 import { bundledModels, modelCatalog } from '../providers/catalog.js';
 import { unavailableModel } from '../providers/grant.js';
 

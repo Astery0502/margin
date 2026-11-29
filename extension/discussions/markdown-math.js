@@ -1,4 +1,4 @@
-function markdownMath(Tokenizer, renderer) {
+export default function markdownMath(Tokenizer, renderer) {
   const displayStart = /^[ \t]{0,3}(?:\$\$|\\\[)/m;
   return {
     tokenizer: {
@@ -28,6 +28,3 @@ function markdownMath(Tokenizer, renderer) {
     }],
   };
 }
-
-if (typeof module === 'undefined') globalThis.PiMarkdownMath = markdownMath;
-else module.exports = markdownMath;

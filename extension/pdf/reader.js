@@ -1,6 +1,12 @@
+import { PiBrowser } from '../client.js';
+import { marginBrand } from '../brand.js';
+import { PiSourceDiscussions } from '../discussion-host.js';
+import { passageActions, discussionWindow } from '../passage-ui.js';
+import { discussionActions } from '../discussions/actions.js';
+import { listenForSourceActions } from '../sources/actions.js';
 import { getDocument, GlobalWorkerOptions } from './pdfjs/pdf.mjs';
 import { EventBus, PDFViewer, PDFLinkService, PDFFindController } from './pdfjs/pdf_viewer.mjs';
-import { documentUrlForReader } from './urls.js';
+import { documentUrlForReader } from '../sources/urls.js';
 import { pdfInput, rememberPdf } from './files.js';
 import { readingControls } from './reading-controls.js';
 import { viewportRects, pdfLocation } from './anchors.js';
@@ -118,7 +124,7 @@ function renderCapture() {
 }
 function dismissCapture() { selected = null; $('selection-tools').hidden = true; renderCapture(); }
 function capture() {
-  if (discussions.imageCapture.active) return;
+  if (discussions.imageCapture?.active) return;
   dismissCapture();
   const selection = window.getSelection();
   if (!selection.rangeCount || selection.isCollapsed) return;
@@ -144,9 +150,10 @@ async function discuss(includeFullText) {
   const source = selected;
   dismissCapture();
   try {
-    await discussions.prepare(source, includeFullText);
+    if (!await discussions.prepare(source, includeFullText)) return false;
     lastPassage = source;
     $('return-passage').hidden = false;
+    return true;
   }
   catch (failure) {
     selected ||= source;
@@ -232,16 +239,14 @@ async function body() {
   })();
   return bodyText;
 }
-chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-  if (message.type !== 'pi-source-content') return;
-  const action = async () => {
-    if (message.action === 'body') return { text: await body() };
-    if (message.action !== 'locate') throw new Error('Unknown PDF source action.');
-    await locate(message.source);
-    return {};
-  };
-  action().then(respond, failure => respond({ error: failure.message }));
-  return true;
+listenForSourceActions({
+  async openSelection() {
+    capture();
+    if (!selected) throw new Error('Select a passage on one PDF page to start a discussion.');
+    return discuss(false);
+  },
+  readBody: body,
+  locate,
 });
 window.addEventListener('pagehide', () => {
   discussions.dispose(); unsubscribe();

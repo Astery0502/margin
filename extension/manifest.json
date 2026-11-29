@@ -30,15 +30,6 @@
         "file:///*"
       ],
       "js": [
-        "brand.js",
-        "anchors.js",
-        "client.js",
-        "passage-ui.js",
-        "model-picker.js",
-        "conversation.js",
-        "image-capture.js",
-        "discussion-host.js",
-        "pdf/native-entry.js",
         "content.js"
       ],
       "run_at": "document_end"

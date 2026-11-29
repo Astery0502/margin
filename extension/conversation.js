@@ -1,3 +1,10 @@
+import { PiMessages } from './discussions/messages.js';
+import { PiExtensionUI } from './discussions/interaction-requests.js';
+import { discussionActions } from './discussions/actions.js';
+import { marginBrand } from './brand.js';
+import { MarginModelPicker } from './model-picker.js';
+import MarginModelPreferences from './agents/model-preferences.js';
+
 const voiceIcons = {
   record: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="12" rx="3"/><path d="M5 10v2a7 7 0 0 0 14 0v-2M12 19v3m-4 0h8"/></svg>',
   stop: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
@@ -10,31 +17,11 @@ const composerIcons = {
   continue: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 11 7-11 7z"/></svg>',
 };
 
-const discussionActions = {
-  locateIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H4v4m12-4h4v4M4 17v4h4m12-4v4h-4M7 10h10M7 14h7"/></svg>',
-  archiveIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 8v12h14V8M3 4h18v4H3zM9 12h6"/></svg>',
-  restoreIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12v8h16v-8M3 9v3h5m8 0h5V9M12 15V3m-4 4 4-4 4 4"/></svg>',
-  forkIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3v12a5 5 0 0 0 5 5h5M7 8h5a5 5 0 0 0 5-5"/></svg>',
-  buttons({ compactHints = false } = {}) {
-    return [
-      ['locate', 'Locate', 'Locate passage', this.locateIcon],
-      ['fork', 'Fork', 'Fork conversation', this.forkIcon],
-      ['archive', 'Archive', 'Archive', this.archiveIcon],
-    ].map(([action, hint, label, icon]) => {
-      const tooltip = compactHints ? `data-hint="${hint}"` : `title="${label}"`;
-      return `<button data-action="${action}" type="button" aria-label="${label}" ${tooltip}>${icon}</button>`;
-    }).join('');
-  },
-  get panelButton() {
-    return '<button data-action="panel" type="button" aria-label="Open in side panel" title="Open in side panel"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M15 4v16M6 12h6m-3-3 3 3-3 3"/></svg></button>';
-  },
-  styles: '.discussion-actions{display:flex;gap:2px;flex:none;padding-right:6px}.discussion-actions button{display:flex;align-items:center;justify-content:center;width:28px;height:28px;padding:5px;border:0;border-radius:6px;background:transparent;color:#526c43}.discussion-actions button:hover{background:#eaf1e1}.discussion-actions button:disabled{opacity:.5;cursor:default}.discussion-actions button:focus-visible{outline:2px solid #88a86b;outline-offset:-2px}.discussion-actions svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}',
-};
-
 const composerHeights = { initial: 32, initialLimit: 110, followup: 42, followupLimit: 220, messages: 70 };
 
-class PiConversation {
-  constructor(root, { inline = false, actions, onRender, captureImages = false } = {}) {
+export class PiConversation {
+  constructor(root, { client, inline = false, actions, onRender, captureImages = false } = {}) {
+    this.client = client;
     this.root = root;
     this.inline = inline;
     this.shadow = root.attachShadow({ mode: 'open' });
@@ -102,7 +89,7 @@ class PiConversation {
       <div id="extension-requests" aria-live="polite"></div><div id="messages" aria-live="polite"></div>
       <div id="activity" role="status" hidden><span id="activity-spinner" aria-hidden="true"></span><span id="activity-label">Working</span></div>
       <div id="queued-inputs" aria-label="Pending messages" aria-live="polite" hidden></div>
-      <form id="composer"><blockquote id="attached-quote" hidden></blockquote><details id="images" hidden><summary id="image-count"></summary><div id="image-previews"></div></details><span id="draft-pi" aria-hidden="true">${marginBrand.icon}</span><textarea id="draft" rows="1" aria-label="Discussion draft" placeholder="Ask about this passage…" disabled></textarea><div class="actions"><button id="cancel-voice" type="button" aria-label="Cancel dictation" title="Cancel dictation" hidden>${voiceIcons.cancel}</button><span id="recording-status" role="status" hidden></span><div id="voice-waveform" role="img" aria-label="Microphone activity" hidden><svg viewBox="0 0 192 28" preserveAspectRatio="none" aria-hidden="true"><path/></svg></div><div id="model-settings"><button id="model-summary" type="button" popovertarget="model-options" aria-label="Model settings"><span class="model-name" id="model-name">Model</span><span class="model-option reasoning-bars" id="thinking-name" aria-hidden="true" hidden><svg viewBox="0 0 15 14"><rect x="0" y="10" width="2" height="4"/><rect x="3" y="8" width="2" height="6"/><rect x="6" y="6" width="2" height="8"/><rect x="9" y="3" width="2" height="11"/><rect x="12" y="0" width="2" height="14"/></svg></span><span class="model-option" id="tier-name" aria-hidden="true" hidden><svg viewBox="0 0 16 16"><path d="M9 0 2 9h5l-1 7 8-10H9z"/></svg></span></button><div id="model-options" class="model-options" popover><label id="agent-control" hidden>Agent<select id="agent"></select></label><div id="model-control" hidden>Model<div id="model-picker"></div></div><label id="thinking-control">Reasoning<select id="thinking" aria-label="Reasoning level" disabled></select></label><label id="tier-control"><input type="checkbox" id="tier" disabled> Fast mode</label></div></div><button id="add-image" type="button" aria-label="Add image" title="Add image" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 4-5 4 5"/></svg></button><button id="voice" type="button" aria-label="Record" title="Record" hidden>${voiceIcons.record}</button><button id="send" type="button" aria-label="Send" title="Send" disabled>${composerIcons.send}</button></div></form>
+      <form id="composer"><blockquote id="attached-quote" hidden></blockquote><details id="images" hidden><summary id="image-count"></summary><div id="image-previews"></div></details><span id="draft-pi" aria-hidden="true">${marginBrand.icon}</span><textarea id="draft" rows="1" aria-label="Discussion draft" placeholder="Ask about this passage…" disabled></textarea><div class="actions"><button id="cancel-voice" type="button" aria-label="Cancel dictation" title="Cancel dictation" hidden>${voiceIcons.cancel}</button><span id="recording-status" role="status" hidden></span><div id="voice-waveform" role="img" aria-label="Microphone activity" hidden><svg viewBox="0 0 192 28" preserveAspectRatio="none" aria-hidden="true"><path/></svg></div><div id="model-settings"><button id="model-summary" type="button" popovertarget="model-options" aria-label="Model settings"><span class="model-name" id="model-name">Model</span><span class="model-option reasoning-bars" id="thinking-name" aria-hidden="true" hidden><svg viewBox="0 0 15 14"><rect x="0" y="10" width="2" height="4"/><rect x="3" y="8" width="2" height="6"/><rect x="6" y="6" width="2" height="8"/><rect x="9" y="3" width="2" height="11"/><rect x="12" y="0" width="2" height="14"/></svg></span><span class="model-option" id="tier-name" aria-hidden="true" hidden><svg viewBox="0 0 16 16"><path d="M9 0 2 9h5l-1 7 8-10H9z"/></svg></span></button><div id="model-options" class="model-options" popover><small id="shared-settings" hidden>Settings apply to all passages in this Full discussion.</small><label id="agent-control" hidden>Agent<select id="agent"></select></label><div id="model-control" hidden>Model<div id="model-picker"></div></div><label id="thinking-control">Reasoning<select id="thinking" aria-label="Reasoning level" disabled></select></label><label id="tier-control"><input type="checkbox" id="tier" disabled> Fast mode</label></div></div><button id="add-image" type="button" aria-label="Add image" title="Add image" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m3 17 6-6 4 4 4-5 4 5"/></svg></button><button id="voice" type="button" aria-label="Record" title="Record" hidden>${voiceIcons.record}</button><button id="send" type="button" aria-label="Send" title="Send" disabled>${composerIcons.send}</button></div></form>
       <div id="keyboard-hints" hidden><span><kbd>Enter</kbd> <span id="submit-hint">send</span></span><span id="queue-hint" hidden><kbd>Tab</kbd> queue</span><span><kbd>Shift + Enter</kbd> new line</span></div>
       <p id="status" class="status" role="status"></p><p id="voice-status" class="status" role="status"></p><div id="voice-recovery" hidden><button id="retry-voice" type="button">Retry</button><button id="listen-voice" type="button">Listen</button><audio id="voice-audio" controls hidden></audio></div><p id="error" class="status" role="alert"></p>`;
     this.$ = id => this.shadow.getElementById(id);
@@ -127,7 +114,7 @@ class PiConversation {
       if (this.$('model-options').matches(':popover-open')) this.positionModelOptions();
     });
     this.$('agent').addEventListener('change', () => this.changeModelSettings({ agentId: this.$('agent').value }));
-    this.unsubscribe = PiBrowser.subscribe(event => this.changed(event));
+    this.unsubscribe = this.client.subscribe(event => this.changed(event));
     this.unbindQuotes = PiMessages.bindQuoteSelection(this.$('messages'), text => {
       const draft = this.$('draft');
       draft.value = PiMessages.appendQuote(draft.value, text);
@@ -155,7 +142,7 @@ class PiConversation {
     this.$('cancel-voice').addEventListener('click', () => this.record('cancel'));
     this.$('retry-voice').addEventListener('click', () => this.record('retry'));
     this.$('listen-voice').addEventListener('click', async () => {
-      try { const result = await PiBrowser.voice('audio', this.id); const audio = this.$('voice-audio'); audio.src = result.audio; audio.hidden = false; await audio.play(); }
+      try { const result = await this.client.voice('audio', this.id); const audio = this.$('voice-audio'); audio.src = result.audio; audio.hidden = false; await audio.play(); }
       catch (error) { this.error(error); }
     });
     this.$('model-summary').addEventListener('click', event => {
@@ -167,15 +154,15 @@ class PiConversation {
     });
     this.$('thinking').onchange = () => this.changeModelSettings({ thinking: this.$('thinking').value });
     this.$('tier').onchange = () => this.changeModelSettings({ tier: this.$('tier').checked ? 'fast' : 'default' });
-    this.extensionUI = new PiExtensionUI(this.$('extension-requests'), async (sessionId, requestId, answer) => {
-      try { return await PiBrowser.request('interaction', { sessionId, requestId, answer }); }
-      finally { if (this.id === sessionId) await this.refresh(); }
+    this.extensionUI = new PiExtensionUI(this.$('extension-requests'), async (discussionId, requestId, answer) => {
+      try { return await this.client.request('interaction', { discussionId, requestId, answer }); }
+      finally { if (this.id === discussionId) await this.refresh(); }
     });
     this.onFocus = () => { if (this.visible && !this.$('voice').hidden && !this.voiceReadiness?.ready) this.capabilities(); };
     window.addEventListener('focus', this.onFocus);
     this.onVisibilityChange = () => {
       if (document.hidden) clearTimeout(this.refreshTimer);
-      else if (this.visible && this.taskActive && PiBrowser.available) this.refresh();
+      else if (this.visible && this.taskActive && this.client.available) this.refresh();
     };
     document.addEventListener('visibilitychange', this.onVisibilityChange);
   }
@@ -192,16 +179,16 @@ class PiConversation {
     const version = this.version, id = this.id;
     const current = () => version === this.version && id === this.id;
     try {
-      const capabilities = await PiBrowser.request('capabilities');
+      const capabilities = await this.client.request('capabilities');
       if (!current()) return;
       const dictation = capabilities.dictation && chrome.runtime.getManifest().permissions.includes('offscreen');
       this.$('voice').hidden = !dictation;
       this.renderActivity();
       if (dictation) {
         const voiceVersion = this.voiceVersion;
-        const voice = PiBrowser.voice('status', id);
+        const voice = this.client.voice('status', id);
         // Speech readiness is shared even when the draft becomes a saved session.
-        PiBrowser.request('dictationStatus').then(status => {
+        this.client.request('dictationStatus').then(status => {
           if (version === this.version) { this.voiceReadiness = status; this.renderActivity(); }
         }).catch(error => { if (current()) this.error(error); });
         const state = await voice;
@@ -230,7 +217,7 @@ class PiConversation {
   async previewModels() {
     if (this.models) return;
     const generation = this.catalogGeneration;
-    const options = await PiBrowser.request('modelPreview');
+    const options = await this.client.request('modelPreview');
     if (generation === this.catalogGeneration && !this.modelsConfirmed) this.applyModelOptions(options);
   }
 
@@ -238,7 +225,7 @@ class PiConversation {
     if (this.modelsConfirmed && !reopen) return;
     if (this.modelRequest) return this.modelRequest;
     const generation = this.catalogGeneration;
-    const request = PiBrowser.request('models').then(options => {
+    const request = this.client.request('models').then(options => {
       if (generation !== this.catalogGeneration) return;
       this.modelsConfirmed = true;
       this.applyModelOptions(options);
@@ -250,7 +237,7 @@ class PiConversation {
   }
 
   changeModelSettings(values) {
-    if (!this.prepared) return this.perform('model', values);
+    if (!this.prepared) return this.perform('model', { ...values, settingsRevision: this.session.settingsRevision });
     const settings = values.agentId ? this.agents.find(agent => agent.id === values.agentId).defaults
       : { ...(this.selectedSettings || this.defaults), ...values };
     this.selectedSettings = MarginModelPreferences.normalize(settings);
@@ -267,13 +254,14 @@ class PiConversation {
     }
   }
 
-  async prepare(values, readBody) {
+  async prepare(values, context, readBody) {
+    this.selectedSettings = context?.settings;
     this.root.classList.add('new');
     const version = this.version;
     this.loadModels();
-    const [identifier] = await Promise.all([PiBrowser.request('identifier'), this.previewModels()]);
+    const [identifier] = await Promise.all([this.client.request('identifier'), this.previewModels()]);
     if (version !== this.version) return;
-    this.prepared = values;
+    this.prepared = { ...values, context };
     this.readBody = readBody;
     this.setPassage(values.source);
     this.id = `draft:${identifier}`;
@@ -285,8 +273,7 @@ class PiConversation {
   async discard() {
     const id = this.id;
     this.dispose();
-    if (!this.prepared) return;
-    await PiBrowser.request('inputDiscard', { sessionId: id });
+    if (id) await this.client.request('inputDiscard', { discussionId: id });
   }
 
   async show(sessionId) {
@@ -329,7 +316,7 @@ class PiConversation {
   }
 
   get canSend() {
-    return PiBrowser.available && Boolean(this.session || this.prepared) && !this.session?.busyElsewhere && !this.pending && !this.hasDictation && !this.unavailableModel
+    return this.client.available && Boolean(this.session || this.prepared) && !this.session?.busyElsewhere && !this.pending && !this.hasDictation && !this.unavailableModel
       && (this.hasTextDraft || this.canContinue);
   }
 
@@ -411,7 +398,7 @@ class PiConversation {
     this.loadingVersion = version;
     this.reload = false;
     try {
-      const session = await PiBrowser.request('detail', { sessionId, cursor: this.session?.cursor ?? null });
+      const session = await this.client.request('detail', { discussionId: sessionId, cursor: this.session?.cursor ?? null });
       if (version !== this.version) return;
       session.messages = [...(this.session?.messages || []).slice(0, session.messageOffset), ...session.messages];
       this.session = session;
@@ -425,7 +412,7 @@ class PiConversation {
       if (this.version === version) {
         this.loadingVersion = null;
         if (this.reload) this.refresh();
-        else if (this.visible && !document.hidden && PiBrowser.available && this.taskActive) {
+        else if (this.visible && !document.hidden && this.client.available && this.taskActive) {
           // A missed task event must not leave an open discussion showing stale progress.
           this.refreshTimer = setTimeout(() => this.refresh(), 2000);
         }
@@ -448,21 +435,14 @@ class PiConversation {
       }
     }
     if (event.type === 'dictation-level' && event.sessionId === this.id && this.visible && this.voice.state === 'recording') this.renderWaveform(event.level);
-    if (['message', 'interaction'].includes(event.type) && (event.change.sessionId === this.id || event.change.sessionIds?.includes(this.id))) this.refresh();
+    if (['message', 'interaction'].includes(event.type) && (event.change.discussionId === this.id || event.change.discussionIds?.includes(this.id))) this.refresh();
     if (event.type === 'removed') {
-      for (const id of event.sessionIds) this.inputs.delete(id);
-      if (event.sessionIds.includes(this.id)) { this.invalidate(); return; }
+      for (const id of event.discussionIds) this.inputs.delete(id);
+      if (event.discussionIds.includes(this.id)) { this.invalidate(); return; }
     }
     if (event.type === 'sessions') {
-      if (event.change?.deleted && (event.change.sessionId === this.id || event.change.sessionIds?.includes(this.id))) { this.invalidate(); return; }
-      if (!event.change || event.change.sessionId === this.id || event.change.executionId === this.session?.sessionId || event.change.sessionIds?.includes(this.id)) this.refresh();
-    }
-    if (event.type === 'sent') {
-      const input = event.sessionId === this.id ? this.input : this.inputs.get(event.sessionId);
-      if (input?.text === event.text && JSON.stringify(input.images) === JSON.stringify(event.images || []) && JSON.stringify(input.passage) === JSON.stringify(event.passage)) {
-        this.inputs.delete(event.sessionId);
-        if (event.sessionId === this.id) this.setInput();
-      }
+      if (event.change?.deleted && (event.change.discussionId === this.id || event.change.discussionIds?.includes(this.id))) { this.invalidate(); return; }
+      if (!event.change || event.change.discussionId === this.id || event.change.executionId === this.session?.executionId || event.change.discussionIds?.includes(this.id)) this.refresh();
     }
     if (event.type === 'dictation-result') {
       this.receiveDictation(event.sessionId).catch(error => this.error(error));
@@ -509,13 +489,7 @@ class PiConversation {
     if (existing) return existing;
     if (!this.canReceiveDictation(sessionId)) return Promise.resolve();
     const receipt = (async () => {
-      // Apply an in-flight side-panel handoff before consuming its recording result.
-      if (!this.inline) {
-        const input = await PiBrowser.request('panelInput', { sessionId });
-        if (!this.canReceiveDictation(sessionId)) return;
-        this.acceptInput(sessionId, input);
-      }
-      const result = await PiBrowser.voice('take', sessionId);
+      const result = await this.client.voice('take', sessionId);
       if (!result || !this.canReceiveDictation(sessionId)) return;
       const input = sessionId === this.id ? this.input : this.inputs.get(sessionId);
       if (!input) return;
@@ -525,7 +499,7 @@ class PiConversation {
         else this.inputs.set(sessionId, next);
         this.deliveredDictation.set(sessionId, result.recordingId);
       }
-      await PiBrowser.voice('ack', sessionId, result.recordingId);
+      await this.client.voice('ack', sessionId, result.recordingId);
       this.deliveredDictation.delete(sessionId);
     })().finally(() => this.dictationReceipts.delete(sessionId));
     this.dictationReceipts.set(sessionId, receipt);
@@ -597,7 +571,7 @@ class PiConversation {
     }
     if (this.session?.status !== 'running' && !this.models.length) {
       if (this.accountConnected) { this.modelsConfirmed = false; this.error(new Error('This account has no models supported by this build. Check model access in connection settings and try again.')); return; }
-      try { await PiBrowser.request('connectAccount'); } catch (error) { this.error(error); }
+      try { await this.client.request('connectAccount'); } catch (error) { this.error(error); }
       return;
     }
     if (this.session?.status === 'running') mode ||= 'steer';
@@ -607,13 +581,20 @@ class PiConversation {
       this.pending = { action: 'create' };
       this.renderActivity();
       try {
-        const text = await this.readBody?.();
-        const session = await PiBrowser.request('create', { ...this.prepared, text, ...(this.selectedSettings || this.defaults) });
+        const { source, includeFullText, context } = this.prepared;
+        const text = includeFullText && !context ? await this.readBody() : undefined;
+        const session = await this.client.request('create', { source, includeFullText, text,
+          executionId: context?.executionId, settingsRevision: context?.settingsRevision, ...(this.selectedSettings || this.defaults) });
         this.id = session.id;
         this.session = session;
         this.prepared = null;
         this.root.dispatchEvent(new CustomEvent('pi-conversation-created', { detail: session }));
       } catch (error) {
+        if (error.code === 'FULL_CONTEXT_CHANGED') {
+          const { context } = error;
+          this.prepared.context = context;
+          this.selectedSettings = context?.settings;
+        }
         this.error(error);
         this.root.dispatchEvent(new Event('pi-conversation-create-failed'));
         return;
@@ -622,7 +603,7 @@ class PiConversation {
     }
     const images = this.images;
     const id = this.id;
-    if (await this.perform('send', { text, images, passage: input.passage, mode, inputText: input.text }) && this.id === id && this.matchesInput(input)) this.setInput();
+    if (await this.perform('send', { text, images, passage: input.passage, mode, settingsRevision: this.session.settingsRevision }) && this.id === id && this.matchesInput(input)) this.setInput();
   }
 
   matchesInput(input) {
@@ -637,13 +618,19 @@ class PiConversation {
     this.error();
     this.renderActivity();
     try {
-      const result = await PiBrowser.request(action, { sessionId: id, ...values });
+      const result = await this.client.request(action, { discussionId: id, ...values });
       if (this.id === id) {
         onSuccess?.(result);
         if (!['edit', 'fork', 'locate', 'panel'].includes(action)) await this.refresh();
       }
       return true;
-    } catch (error) { if (this.id === id) this.error(error); return false; }
+    } catch (error) {
+      if (this.id === id) {
+        this.error(error);
+        if (action === 'send' || action === 'model') await this.refresh();
+      }
+      return false;
+    }
     finally { if (this.pending === operation) { this.pending = null; this.renderActivity(); } }
   }
 
@@ -655,7 +642,7 @@ class PiConversation {
       this.renderActivity();
     }
     try {
-      const voice = await PiBrowser.voice(action, id);
+      const voice = await this.client.voice(action, id);
       if (voice.state === 'idle') await this.receiveDictation(id);
       if (this.id === id) { this.voice = voice; this.renderActivity(); }
     }
@@ -686,7 +673,7 @@ class PiConversation {
   }
 
   renderActivity() {
-    const available = PiBrowser.available;
+    const available = this.client.available;
     for (const button of this.actions.querySelectorAll('button[data-action]')) button.disabled = !available || !this.session || Boolean(this.pending);
     const archive = this.actions.querySelector('[data-action="archive"]');
     if (archive) {
@@ -705,6 +692,8 @@ class PiConversation {
     const recording = this.hasDictation;
     const dictating = recording && this.voice.state !== 'error';
     const recovering = recording && this.voice.state === 'error';
+    const full = this.session?.source.includeFullText || this.prepared?.includeFullText;
+    this.$('shared-settings').hidden = !full || Boolean(this.session?.forkedFrom || this.session?.parentId);
     const settings = this.session || this.selectedSettings || this.defaults;
     if (settings?.agentId) this.$('agent').value = settings.agentId;
     const model = settings?.model;
@@ -747,7 +736,7 @@ class PiConversation {
     for (const button of this.$('images').querySelectorAll('button')) button.disabled = Boolean(this.pending);
     this.$('add-image').disabled = !available || !this.id || Boolean(this.pending) || running || recording;
     const editable = this.models?.length || (this.prepared && this.accountConnected == null && model);
-    const disabled = !available || !editable || Boolean(this.pending) || this.taskActive || recording;
+    const disabled = !available || !(this.prepared || this.session) || !editable || Boolean(this.pending) || this.taskActive || recording;
     for (const field of ['agent', 'thinking', 'tier']) this.$(field).disabled = disabled;
     this.modelPicker.trigger.disabled = disabled || !this.models?.length;
     const adjustable = ['agent-control', 'model-control', 'thinking-control', 'tier-control'].some(id => !this.$(id).hidden);

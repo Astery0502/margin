@@ -1,4 +1,9 @@
-class PiSourceDiscussions {
+import { PiBrowser } from './client.js';
+import { PiImageCapture } from './image-capture.js';
+import { bindDiscussionDismissal, bindDiscussionMarker, discussionWindow } from './passage-ui.js';
+import { loadConversation } from './discussions/view.js';
+
+export class PiSourceDiscussions {
   constructor({ sourceId, createFrame, anchor, readBody, onChange, onSessions, onError, dismissSelection, containsSelection, top = 8 }) {
     this.options = { sourceId, createFrame, anchor, readBody, onChange, onSessions, onError, dismissSelection, containsSelection, top };
     this.records = new Map();
@@ -6,11 +11,6 @@ class PiSourceDiscussions {
     this.sessions = [];
     this.version = 0;
     this.layoutFrame = null;
-    this.imageCapture = new PiImageCapture({
-      hide: () => this.setOpen(this.current, false),
-      resume: () => this.resumeCapture().catch(error => this.error(error)),
-      cancel: () => this.cancelCapture().catch(error => this.error(error)),
-    });
     this.resumeHost = document.createElement('div');
     this.resumeHost.setAttribute('data-pi-source-ui', '');
     this.resumeHost.setAttribute('data-pi-discussion-resume', '');
@@ -55,6 +55,11 @@ class PiSourceDiscussions {
     frame.root.addEventListener('pi-conversation-images', () => {
       this.options.dismissSelection();
       this.captureRecord = record;
+      this.imageCapture ??= new PiImageCapture({
+        hide: () => this.setOpen(this.current, false),
+        resume: () => this.resumeCapture().catch(error => this.error(error)),
+        cancel: () => this.cancelCapture().catch(error => this.error(error)),
+      });
       this.imageCapture.start(record.view);
     });
     frame.root.addEventListener('pi-conversation-created', event => {
@@ -64,10 +69,13 @@ class PiSourceDiscussions {
       record.session = event.detail;
       if (this.pending === record) this.pending = null;
       this.records.set(record.session.id, record);
+      if (!this.sessions.some(session => session.id === record.session.id)) {
+        this.sessions.push(record.session);
+        this.options.onSessions?.(this.sessions);
+      }
       this.render(record);
       if (record.open) this.relate(record);
       this.changed();
-      this.refresh().catch(error => this.error(error));
     });
     frame.root.addEventListener('pi-conversation-create-failed', () => {
       if (!record.session.id && !record.open) this.remove(record);
@@ -94,7 +102,7 @@ class PiSourceDiscussions {
   }
 
   async open(record) {
-    if (this.imageCapture.active || !record?.alive) return;
+    if (this.imageCapture?.active || !record?.alive) return;
     if (this.current && this.current !== record) this.close(this.current);
     this.current = record;
     record.suspendedRecording = false;
@@ -102,8 +110,10 @@ class PiSourceDiscussions {
     record.openOperation = operation;
     if (!record.open) record.frame.section.style.visibility = 'hidden';
     if (!record.view) {
+      const { PiConversation } = await loadConversation();
+      if (!record.alive || this.current !== record || record.openOperation !== operation) return;
       record.frame.root.classList.toggle('new', !record.session.id);
-      record.view = new PiConversation(record.frame.root, { inline: true, captureImages: true, actions: record.frame.actions });
+      record.view = new PiConversation(record.frame.root, { client: PiBrowser, inline: true, captureImages: true, actions: record.frame.actions });
     }
     this.setOpen(record, true);
     const ready = record.view.session || record.view.prepared;
@@ -177,12 +187,12 @@ class PiSourceDiscussions {
         this.pending = record;
         operation.record = record;
         await this.open(record);
-        const readBody = includeFullText && !prepared.document ? this.options.readBody : undefined;
         if (this.opening !== operation || !record.alive || !record.open) return;
-        await record.view.prepare({ source: record.session.source, includeFullText }, readBody);
+        await record.view.prepare({ source: record.session.source, includeFullText }, prepared?.context, this.options.readBody);
         if (this.opening !== operation || !record.alive || !record.open) return;
       }
       this.present(record);
+      return true;
     } catch (error) {
       if (this.opening !== operation) return;
       if (record && !record.session.id) this.remove(record);
@@ -222,18 +232,17 @@ class PiSourceDiscussions {
     this.sizeObserver.unobserve(record.frame.section);
     if (record.session.id) this.records.delete(record.session.id);
     record.frame.remove();
-    if (record.view?.prepared) record.view.discard().catch(error => this.error(error));
-    else record.view?.dispose();
+    record.view?.discard().catch(error => this.error(error));
     this.changed();
   }
 
   relate(record) {
     if (!record.session.id) return;
-    PiBrowser.request('relate', { sessionId: record.session.id }).catch(error => this.error(error));
+    PiBrowser.request('relate', { discussionId: record.session.id }).catch(error => this.error(error));
   }
 
   dismiss(event) {
-    if (this.imageCapture.active) return;
+    if (this.imageCapture?.active) return;
     if (event.type === 'focusout') {
       if (this.current === this.pending && !this.pending?.view?.hasInput) { this.opening = null; this.close(); }
       return;
@@ -279,7 +288,7 @@ class PiSourceDiscussions {
   }
 
   changed() {
-    this.resumeHost.hidden = !this.pending || this.pending.open || this.imageCapture.active || !this.retained(this.pending);
+    this.resumeHost.hidden = !this.pending || this.pending.open || this.imageCapture?.active || !this.retained(this.pending);
     this.resumeButton.textContent = this.pending?.view?.hasDictation ? 'Return to recording draft' : 'Return to question';
     this.presentationDirty = true;
     this.layout();
@@ -297,18 +306,19 @@ class PiSourceDiscussions {
   clear() {
     this.version++;
     this.opening = null;
-    this.imageCapture.clear();
+    this.imageCapture?.clear();
     this.captureRecord = null;
     if (this.pending) this.remove(this.pending);
     for (const record of this.records.values()) this.remove(record);
     this.sessions = [];
+    this.options.onSessions?.(this.sessions);
     this.markerOffsets.clear();
     this.changed();
   }
 
   dispose() {
     this.clear();
-    this.imageCapture.dispose();
+    this.imageCapture?.dispose();
     this.unbindDismissal();
     this.unsubscribe();
     this.sizeObserver.disconnect();

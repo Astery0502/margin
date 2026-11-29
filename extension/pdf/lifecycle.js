@@ -1,4 +1,5 @@
-import { documentUrlForReader, pdfCacheUrl } from './urls.js';
+import { pdfCacheUrl } from './urls.js';
+import { documentUrlForReader } from '../sources/urls.js';
 
 const pdfCacheName = tabId => `pi-pdf-reader-${tabId}`;
 const readers = new Map();

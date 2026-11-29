@@ -23,3 +23,10 @@ export function launchTestExtension(extension, { profile = '', args = [], ...opt
     ...options,
   });
 }
+
+export function panelRequest(panel, action, values = {}) {
+  return panel.evaluate(async ([name, data]) => {
+    const { PiBrowser } = await import(chrome.runtime.getURL('client.js'));
+    return PiBrowser.request(name, data);
+  }, [action, values]);
+}

@@ -1,3 +1,5 @@
+import { PiBrowser } from '../client.js';
+import { discussionActions } from '../discussions/actions.js';
 import { pageSummary } from './page-summary.js';
 
 const $ = id => document.getElementById(id);
@@ -77,12 +79,12 @@ export function discussionDirectory(context, { openDiscussion, setView, feedback
       entry.setAttribute('aria-current', String(context.activeId === session.id));
       entry.addEventListener('click', () => openDiscussion(session.id));
       const locate = iconButton('Locate', 'Locate passage', discussionActions.locateIcon, () =>
-        PiBrowser.request('locate', { sessionId: session.id }).catch(error => feedback(error.message, true)));
+        PiBrowser.request('locate', { discussionId: session.id }).catch(error => feedback(error.message, true)));
       const action = session.archived ? 'Restore' : 'Archive';
       const archive = iconButton(action, action + ' discussion',
         session.archived ? discussionActions.restoreIcon : discussionActions.archiveIcon, async () => {
           archive.disabled = true;
-          try { await PiBrowser.request('edit', { sessionId: session.id, archived: !session.archived }); }
+          try { await PiBrowser.request('edit', { discussionId: session.id, archived: !session.archived }); }
           catch (error) { archive.disabled = false; feedback(error.message, true); }
         });
       row.append(entry, locate, archive);
@@ -250,12 +252,12 @@ export function discussionDirectory(context, { openDiscussion, setView, feedback
     }
   });
   $('delete-selected').addEventListener('click', async () => {
-    const sessionIds = [...selected];
-    if (!sessionIds.length || !confirm(`Delete ${sessionIds.length} selected discussions? Their history and markers will be removed. Shared history and working files are kept.`)) return;
+    const discussionIds = [...selected];
+    if (!discussionIds.length || !confirm(`Delete ${discussionIds.length} selected discussions? Their history and markers will be removed. Shared history and working files are kept.`)) return;
     deleting = true;
     render();
     try {
-      const result = await PiBrowser.request('deleteDiscussions', { sessionIds });
+      const result = await PiBrowser.request('deleteDiscussions', { discussionIds });
       selected.clear();
       feedback(`Deleted ${result.count} discussions.`);
     } catch (error) { feedback(error.message, true); }

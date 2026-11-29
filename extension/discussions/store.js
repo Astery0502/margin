@@ -28,9 +28,14 @@ const database = openDB('margin', 2, {
 const stores = ['discussions', 'executions', 'snapshots', 'messages', 'files'];
 const bytes = value => new Blob([JSON.stringify(value)]).size;
 
-function summary(item, run) {
+function modelChoice(run) {
   const { agentId, model, thinking, tier } = run.settings;
-  return { ...item, sessionId: run.id, parentId: run.parentId, forkedFrom: run.forkedFrom, agentId, model, thinking, tier,
+  return { agentId, model, thinking, tier };
+}
+
+// Each passage has a discussion ID. Full passages share an execution ID and its settings.
+function summary(item, run) {
+  return { ...item, parentId: run.parentId, forkedFrom: run.forkedFrom, ...modelChoice(run), settingsRevision: run.settingsRevision ?? 0,
     status: run.activeId === item.id ? run.status : 'idle',
     busyElsewhere: run.status === 'running' && run.activeId !== item.id,
     queuedMessages: run.activeId === item.id ? run.queuedMessages : {},
@@ -53,24 +58,42 @@ function match(items, source) {
   return items.find(item => item.source === passage);
 }
 
+function fullContext(run) {
+  if (run) return { executionId: run.id, settingsRevision: run.settingsRevision ?? 0, settings: modelChoice(run) };
+}
+
 export async function prepareDiscussion(source) {
   const tx = (await database).transaction(['discussions', 'executions']);
   const current = await currentFull(tx, source.id);
   if (!current) return {};
   const item = match(current.items, source);
-  return { document: { id: current.run.id }, discussion: item && summary(item, current.run) };
+  const { run } = current;
+  return { context: fullContext(run),
+    discussion: item && summary(item, run) };
 }
 
-export async function createDiscussion({ source, includeFullText, text, settings }, tabId) {
+export async function createDiscussion({ source, includeFullText, text, settings, executionId, settingsRevision }, tabId) {
   const { id: sourceId, selection, location } = source;
   if (!selection?.trim() || !location || !sourceId) throw new Error('Select a passage before sending.');
   const tx = (await database).transaction(['discussions', 'executions', 'snapshots', 'owners'], 'readwrite');
   const current = includeFullText && await currentFull(tx, sourceId);
+  let run = current?.run;
+  if (run?.id !== executionId || (run && (run.settingsRevision ?? 0) !== settingsRevision)) {
+    throw Object.assign(new Error('The shared Full discussion changed. Review its settings and send again.'), { code: 'FULL_CONTEXT_CHANGED', context: fullContext(run) });
+  }
+  if (run) {
+    if (run.status === 'running') throw new Error('Another discussion on this document is running.');
+    const previous = run.settings;
+    if (previous.agentId !== settings.agentId || previous.model.id !== settings.model.id || previous.model.provider !== settings.model.provider ||
+        previous.thinking !== settings.thinking || previous.tier !== settings.tier) await replaceSettings(tx, run, settings);
+  }
   const existing = current && match(current.items, source);
-  if (existing) return summary(existing, current.run);
+  if (existing) {
+    await tx.done;
+    return summary(existing, run);
+  }
   const id = crypto.randomUUID();
   const now = Date.now();
-  let run = current?.run;
   if (!run) {
     if (includeFullText && !text?.trim()) throw new Error('Reopen this passage to capture the document text.');
     let snapshotId = null;
@@ -167,16 +190,22 @@ export async function browse(filter) {
   return { sessions, sourceCounts, total: items.length, nextOffset: end < items.length ? end : null };
 }
 
-export async function edit(id, changes) {
+async function replaceSettings(tx, run, settings) {
+  run.settings = settings;
+  run.settingsRevision = (run.settingsRevision ?? 0) + 1;
+  await tx.objectStore('executions').put(run);
+}
+
+export async function edit(id, changes, settingsRevision) {
   const tx = (await database).transaction(['discussions', 'executions'], 'readwrite');
   const { item, run } = await lookup(id, tx);
   if ('archived' in changes) {
     item.archived = Boolean(changes.archived);
     await tx.objectStore('discussions').put(item);
   } else {
+    checkRevision(run, settingsRevision);
     if (run.status === 'running') throw new Error('Stop the task before changing its model.');
-    run.settings = { ...run.settings, ...changes };
-    await tx.objectStore('executions').put(run);
+    await replaceSettings(tx, run, { ...run.settings, ...changes });
   }
   await tx.done;
   return summary(item, run);
@@ -209,12 +238,12 @@ async function deleteByIndex(store, index, value) {
   for (const key of await store.index(index).getAllKeys(value)) await store.delete(key);
 }
 
-export async function remove({ sourceId, sessionIds, wholePage, closing, ...filter }) {
+export async function remove({ sourceId, discussionIds, wholePage, closing, ...filter }) {
   if (wholePage && !sourceId) throw new Error('Choose a source page first.');
   const tx = (await database).transaction([...stores, 'owners'], 'readwrite');
   const discussions = tx.objectStore('discussions');
   let items = await readBySource(discussions, sourceId);
-  const selected = sessionIds && new Set(sessionIds);
+  const selected = discussionIds && new Set(discussionIds);
   if (!wholePage) items = selected ? items.filter(item => selected.has(item.id)) : matchingDiscussions(items, filter);
   const executions = tx.objectStore('executions');
   const runs = await Promise.all([...new Set(items.map(item => item.executionId))].map(id => executions.get(id)));
@@ -273,11 +302,20 @@ export async function history(id) {
   return { item, run, entries, text: snapshot?.text };
 }
 
+function checkRevision(run, revision) {
+  if (revision !== undefined && revision !== (run.settingsRevision ?? 0)) throw new Error('The discussion settings changed. Review them and try again.');
+}
+
+export function checkSendSettings(run, { settingsRevision, authorizedModel }) {
+  checkRevision(run, settingsRevision);
+  if (run.settings.model.id !== authorizedModel) throw new Error('The selected model changed. Review it and send again.');
+}
+
 // The token identifies one run, even if a stopped discussion is immediately resumed.
-export async function begin(id, authorizedModel) {
+export async function begin(id, input) {
   const tx = (await database).transaction(['discussions', 'executions'], 'readwrite');
   const { item, run } = await lookup(id, tx);
-  if (run.settings.model.id !== authorizedModel) throw new Error('The selected model changed. Send again from the discussion.');
+  checkSendSettings(run, input);
   if (run.status === 'running') throw new Error('Another task is already running in this discussion.');
   const token = crypto.randomUUID();
   Object.assign(run, { token, status: 'running', activeId: id, partial: null, error: null, queuedMessages: {}, interactionRequests: [] });

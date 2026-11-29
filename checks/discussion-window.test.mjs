@@ -3,6 +3,7 @@ import test from 'node:test';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { mkdtemp, rm } from 'node:fs/promises';
+import { build } from 'esbuild';
 import { chromium } from '@playwright/test';
 
 const browserDirectory = new URL('../extension/', import.meta.url);
@@ -18,10 +19,13 @@ test('discussion windows retain independent positions across host visibility cha
     });
     const page = await browser.newPage();
     await page.setContent('<style>[hidden]{display:none!important}section{box-sizing:border-box}button{height:24px}</style>');
-    for (const file of ['passage-ui.js', 'discussion-host.js']) {
-      await page.addScriptTag({ path: new URL(file, browserDirectory).pathname });
-    }
+    const { outputFiles } = await build({
+      stdin: { contents: "export { discussionWindow } from './passage-ui.js'; export { PiSourceDiscussions } from './discussion-host.js';", resolveDir: browserDirectory.pathname },
+      bundle: true, write: false, format: 'iife', globalName: 'windowFixture',
+    });
+    await page.addScriptTag({ content: outputFiles[0].text });
     const results = await page.evaluate(async () => {
+      const { discussionWindow, PiSourceDiscussions } = windowFixture;
       const style = document.createElement('style');
       style.textContent = discussionWindow.styles;
       document.head.append(style);

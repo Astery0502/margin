@@ -1,4 +1,4 @@
-import { launchTestExtension } from './fixtures/native-extension.mjs';
+import { launchTestExtension, panelRequest } from './fixtures/native-extension.mjs';
 import { cp, writeFile, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -18,7 +18,7 @@ const server = createServer(async (req, res) => {
     return;
   }
   if (req.url === '/sample.pdf') res.writeHead(200, { 'Content-Type': 'application/pdf', 'Content-Length': pdf.length }).end(pdf);
-  else res.writeHead(200, { 'Content-Type': 'text/html' }).end('<title>Example article</title><p>First passage on this page.</p><p>Second passage on this page.</p>');
+  else res.writeHead(200, { 'Content-Type': 'text/html', 'Content-Security-Policy': "script-src 'none'" }).end('<title>Example article</title><p>First passage on this page.</p><p>Second passage on this page.</p>');
 });
 let context, attached;
 try {
@@ -60,6 +60,9 @@ try {
   await settings.getByText('Save agent settings').click();
   await expect(settings.locator('#status')).toHaveText('Agent settings saved.');
   const cdp = await context.newCDPSession(page);
+  let rendererLoads = 0;
+  cdp.on('Debugger.scriptParsed', ({ url }) => { if (url === new URL('conversation.js', worker.url()).href) rendererLoads++; });
+  await cdp.send('Debugger.enable');
   let versionId;
   cdp.on('ServiceWorker.workerVersionUpdated', ({ versions }) => {
     const match = versions.find(v => v.scriptURL === worker.url() && v.runningStatus === 'running');
@@ -69,15 +72,15 @@ try {
   await page.goto(origin);
   let panel = await context.newPage();
   await panel.goto(new URL('sidepanel.html', worker.url()).href);
-  const rpc = (action, values = {}) => panel.evaluate(([name, data]) => PiBrowser.request(name, data), [action, values]);
+  const rpc = (action, values) => panelRequest(panel, action, values);
   const listed = async () => (await rpc('browse', {})).sessions;
-  async function openDraft(index, mode) {
-    await page.bringToFront();
-    await page.locator('body > p').nth(index).evaluate(p => {
+  async function openDraft(index, mode, source = page) {
+    await source.bringToFront();
+    await source.locator('body > p').nth(index).evaluate(p => {
       const range = document.createRange(); range.selectNodeContents(p); getSelection().removeAllRanges(); getSelection().addRange(range);
       p.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
     });
-    await page.getByRole('toolbar', { name: 'Discuss passage' }).getByRole('button', { name: mode, exact: true }).click();
+    await source.getByRole('toolbar', { name: 'Discuss passage' }).getByRole('button', { name: mode, exact: true }).click();
   }
   async function compose(index, mode, question) {
     await openDraft(index, mode);
@@ -96,11 +99,13 @@ try {
   const reasoning = page.getByRole('combobox', { name: 'Reasoning level' });
   const chooseModel = page.getByRole('button', { name: /^Model:/ });
   const quickDraft = page.getByRole('textbox', { name: 'Discussion draft' });
+  assert.equal(rendererLoads, 0);
   modelIds.push('o3');
   await settings.evaluate(() => chrome.storage.local.remove('modelListing'));
   modelGate = Promise.withResolvers();
   await openDraft(0, 'Quick');
   await modelSummary.click();
+  assert.equal(rendererLoads, 1);
   await expect(chooseModel).toHaveCount(0);
   await reasoning.selectOption('max');
   await expect(modelSummary).toHaveAccessibleName(/Reasoning: Max/);
@@ -202,9 +207,9 @@ try {
   await quickDraft.fill('Explain this figure');
   await quickDraft.press('Enter');
   await expect.poll(async () => (await listed())[0]?.status).toBe('completed');
-  const photoDetail = await rpc('detail', { sessionId: (await listed())[0].id });
-  await assert.rejects(rpc('model', { sessionId: photoDetail.id, model: { id: 'unlisted-model' } }), /no longer available/);
-  assert.equal((await rpc('get', { sessionId: photoDetail.id })).model.id, 'gpt-5');
+  const photoDetail = await rpc('detail', { discussionId: (await listed())[0].id });
+  await assert.rejects(rpc('model', { discussionId: photoDetail.id, model: { id: 'unlisted-model' } }), /no longer available/);
+  assert.equal((await rpc('get', { discussionId: photoDetail.id })).model.id, 'gpt-5');
   assert.equal(photoDetail.model.id, 'gpt-5');
   assert.equal(photoDetail.messages.find(message => message.role === 'user').presentation.passage.text, 'First passage on this page.');
   assert.equal(photoDetail.thinking, 'low');
@@ -239,13 +244,13 @@ try {
   const quickExport = await rpc('exportPage', { sourceId: page.url() });
   assert.equal(quickExport.snapshots.length, 0);
   assert.ok(quickExport.messages.some(entry => entry.message.content?.some(block => block.type === 'image')));
-  await rpc('deleteDiscussions', { sessionIds: [quick.id] });
+  await rpc('deleteDiscussions', { discussionIds: [quick.id] });
   await expect(quickDraft).toHaveCount(0);
 
   await compose(0, 'Full', 'Give a long response');
   await expect.poll(async () => (await listed())[0]?.status, { timeout: 10000 }).toBe('running');
   const first = (await listed())[0].id;
-  await expect.poll(async () => JSON.stringify((await rpc('detail', { sessionId: first })).messages)).toContain('Streaming');
+  await expect.poll(async () => JSON.stringify((await rpc('detail', { discussionId: first })).messages)).toContain('Streaming');
   await panel.close();
   const input = page.getByRole('textbox', { name: 'Discussion draft' });
   await input.fill('Please queue the next question');
@@ -263,12 +268,12 @@ try {
   }
   assert.ok(panel, 'The native side panel opened');
   await expect(panel.getByRole('textbox', { name: 'Discussion draft' })).toHaveValue('Keep this handoff draft');
-  await expect.poll(async () => (await rpc('detail', { sessionId: first })).queuedMessages?.followUp).toEqual(['Please queue the next question']);
+  await expect.poll(async () => (await rpc('detail', { discussionId: first })).queuedMessages?.followUp).toEqual(['Please queue the next question']);
   await expect.poll(() => versionId).toBeTruthy();
   const unresponsive = await context.newPage();
   await unresponsive.goto(origin + '/unresponsive');
   await cdp.send('ServiceWorker.stopWorker', { versionId });
-  await expect.poll(async () => (await rpc('get', { sessionId: first })).status).toBe('running');
+  await expect.poll(async () => (await rpc('get', { discussionId: first })).status).toBe('running');
   await expect(panel.getByRole('button', { name: 'Stop task' })).toBeEnabled();
   await panel.getByRole('button', { name: 'Stop task' }).click();
   await expect.poll(async () => (await listed())[0].status).toBe('cancelled');
@@ -276,53 +281,133 @@ try {
   await panel.getByRole('button', { name: 'Locate passage', exact: true }).click();
   await expect(page.locator('body > p').first()).toBeInViewport();
 
+  // A second window can transfer a draft without moving the first panel.
+  const newTab = context.waitForEvent('page');
+  const otherWindow = await settings.evaluate(url => chrome.windows.create({ url }), origin);
+  const other = await newTab;
+  await other.waitForURL(origin + '/');
+  const marker = other.locator(`[data-pi-session-id="${first}"]`).getByRole('button', { name: 'Full', exact: true });
+  await marker.click();
+  await other.getByRole('textbox', { name: 'Discussion draft' }).fill('Draft from the second window');
+  await other.getByRole('button', { name: 'Open in side panel' }).click();
+  await expect(other.getByRole('textbox', { name: 'Discussion draft' })).toBeHidden();
+  await expect.poll(async () => (await cdp.send('Target.getTargets')).targetInfos.filter(t => t.url.endsWith('/sidepanel.html')).length).toBe(2);
+  const debugPort = (await readFile(join(root, 'profile/DevToolsActivePort'), 'utf8')).split('\n')[0];
+  const otherBrowser = await chromium.connectOverCDP('http://127.0.0.1:' + debugPort, { noDefaults: true });
+  try {
+    const panels = otherBrowser.contexts().flatMap(c => c.pages()).filter(p => p.url().endsWith('/sidepanel.html'));
+    const otherPanel = (await Promise.all(panels.map(async p => (await p.evaluate(() => chrome.windows.getCurrent())).id === otherWindow.id ? p : null))).find(Boolean);
+    assert.ok(otherPanel, 'The second window has its own side panel');
+    await expect(otherPanel.getByRole('textbox', { name: 'Discussion draft' })).toHaveValue('Draft from the second window');
+    await expect(panel.getByRole('textbox', { name: 'Discussion draft' })).toHaveValue('Keep this handoff draft');
+  } finally { await otherBrowser.close(); }
+
   await context.grantPermissions(['microphone']);
+  await other.bringToFront();
+  await marker.click();
+  await other.getByRole('button', { name: 'Record', exact: true }).click();
+  await expect(other.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+  await other.evaluate(() => history.pushState({}, '', '/next-article'));
+  await expect(marker).toBeHidden();
+  await openDraft(0, 'Quick', other);
+  const nextDraft = other.getByRole('textbox', { name: 'Discussion draft' });
+  await nextDraft.fill('Question on the next article');
+  await nextDraft.press('Enter');
+  await expect(other.getByText(/Answer with 0 document snapshot/)).toBeVisible();
+  await nextDraft.press('Escape');
+  await other.locator('[data-pi-session-id]').getByRole('button', { name: 'Quick', exact: true }).click({ timeout: 5000 });
+  await other.getByRole('button', { name: 'Record', exact: true }).click();
+  await expect(other.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+  await other.close();
   await page.bringToFront();
   await page.locator('[data-pi-session-id]').getByRole('button', { name: 'Full', exact: true }).click();
+  await input.fill('Transfer this recording draft');
   await page.getByRole('button', { name: 'Record', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
-  assert.equal((await panel.evaluate(id => PiBrowser.voice('status', id), first)).state, 'idle');
+  assert.equal((await panel.evaluate(async id => (await import(chrome.runtime.getURL('client.js'))).PiBrowser.voice('status', id), first)).state, 'idle');
+  // Reload the destination after it reads the draft, before it acknowledges it.
+  await panel.evaluate(async () => {
+    const { PiBrowser } = await import(chrome.runtime.getURL('client.js'));
+    const request = PiBrowser.request;
+    PiBrowser.request = (action, values) => {
+      if (action !== 'acceptPanelInput') return request(action, values);
+      document.body.dataset.handoffRead = 'true';
+      return new Promise(() => {});
+    };
+  });
   await page.getByRole('button', { name: 'Open in side panel' }).click();
+  await expect(panel.locator('body')).toHaveAttribute('data-handoff-read', 'true');
+  await panel.reload();
+  await expect(panel.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
+  await cdp.send('ServiceWorker.stopWorker', { versionId });
+  await expect.poll(() => panel.evaluate(async id => {
+    const { PiBrowser } = await import(chrome.runtime.getURL('client.js'));
+    return (await PiBrowser.voice('status', id)).state;
+  }, first)).toBe('recording');
+  await rpc('send', { discussionId: first, text: 'Give a long response and interrupt the task worker' });
+  await expect.poll(async () => (await rpc('get', { discussionId: first })).status).toBe('cancelled');
   await expect(panel.getByRole('button', { name: 'Stop recording' })).toBeEnabled();
   await panel.getByRole('button', { name: 'Cancel dictation' }).click();
   await expect(panel.getByRole('button', { name: 'Record', exact: true })).toBeEnabled();
+  await expect(panel.getByRole('textbox', { name: 'Discussion draft' })).toHaveValue('Transfer this recording draft');
 
-  await compose(1, 'Full', 'Explain the next paragraph');
+  await rpc('model', { discussionId: first, model: { id: 'gpt-5' } });
+  await openDraft(1, 'Full');
+  await expect(modelSummary).toHaveAccessibleName(/GPT-5/);
+  await input.fill('Explain the next paragraph');
+  await rpc('model', { discussionId: first, thinking: 'low' });
+  await input.press('Enter');
+  await expect(page.getByRole('alert').filter({ hasText: 'The shared Full discussion changed' })).toBeVisible();
+  await expect(input).toHaveValue('Explain the next paragraph');
+  await expect(modelSummary).toHaveAccessibleName(/GPT-5.*Reasoning: Low/);
+  await modelSummary.click();
+  await chooseModel.click();
+  await page.getByRole('option', { name: 'GPT-6.2 Sol', exact: true }).click();
+  await input.fill('Explain the next paragraph');
+  await input.press('Enter');
   await expect.poll(async () => (await listed()).filter(item => item.status === 'completed').length).toBe(1);
   const second = (await listed()).find(item => item.id !== first);
-  assert.equal(second.sessionId, (await rpc('get', { sessionId: first })).sessionId);
-  const secondDetail = await rpc('detail', { sessionId: second.id });
-  assert.match(JSON.stringify(secondDetail.messages), /Answer with 1 document snapshot/);
+  assert.equal(second.executionId, (await rpc('get', { discussionId: first })).executionId);
+  assert.equal((await rpc('get', { discussionId: first })).model.id, 'gpt-6.2-sol');
+  const secondDetail = await rpc('detail', { discussionId: second.id });
+  assert.match(JSON.stringify(secondDetail.messages), /Answer with 1 document snapshot\(s\) using gpt-6\.2-sol/);
   assert.doesNotMatch(JSON.stringify(secondDetail.messages), /Give a long response/);
-  await rpc('model', { sessionId: second.id, thinking: 'low', tier: 'default' });
-  assert.equal((await rpc('get', { sessionId: first })).thinking, 'low');
-  await rpc('send', { sessionId: second.id, text: 'Take a brief pause' });
-  await rpc('send', { sessionId: second.id, text: 'Guide the next model call', mode: 'steer' });
-  await rpc('send', { sessionId: second.id, text: 'Queue this follow-up', mode: 'followUp' });
-  await expect.poll(async () => (await rpc('get', { sessionId: second.id })).status, { timeout: 10000 }).toBe('completed');
-  const turns = (await rpc('detail', { sessionId: second.id })).messages.filter(m => m.role === 'user').map(m => m.presentation.text);
+  const revision = secondDetail.settingsRevision;
+  const edits = await Promise.allSettled([
+    rpc('model', { discussionId: first, settingsRevision: revision, model: { id: 'gpt-5' } }),
+    rpc('model', { discussionId: second.id, settingsRevision: revision, thinking: 'medium' }),
+  ]);
+  assert.equal(edits.filter(edit => edit.status === 'fulfilled').length, 1);
+  assert.match(edits.find(edit => edit.status === 'rejected').reason.message, /settings changed/);
+  await rpc('model', { discussionId: second.id, thinking: 'low', tier: 'default' });
+  assert.equal((await rpc('get', { discussionId: first })).thinking, 'low');
+  await rpc('send', { discussionId: second.id, text: 'Take a brief pause' });
+  await rpc('send', { discussionId: second.id, text: 'Guide the next model call', mode: 'steer' });
+  await rpc('send', { discussionId: second.id, text: 'Queue this follow-up', mode: 'followUp' });
+  await expect.poll(async () => (await rpc('get', { discussionId: second.id })).status, { timeout: 10000 }).toBe('completed');
+  const turns = (await rpc('detail', { discussionId: second.id })).messages.filter(m => m.role === 'user').map(m => m.presentation.text);
   assert.deepEqual(turns.slice(-3), ['Take a brief pause', 'Guide the next model call', 'Queue this follow-up']);
-  await rpc('send', { sessionId: second.id, text: 'Please ask for clarification' });
-  await expect.poll(async () => (await rpc('detail', { sessionId: second.id })).interactionRequests?.length).toBe(1);
-  const [request] = (await rpc('detail', { sessionId: second.id })).interactionRequests;
-  await rpc('interaction', { sessionId: second.id, requestId: request.id, answer: { value: 'The second one' } });
-  await expect.poll(async () => (await rpc('get', { sessionId: second.id })).status).toBe('completed');
-  await rpc('send', { sessionId: second.id, text: 'Please save a note' });
+  await rpc('send', { discussionId: second.id, text: 'Please ask for clarification' });
+  await expect.poll(async () => (await rpc('detail', { discussionId: second.id })).interactionRequests?.length).toBe(1);
+  const [request] = (await rpc('detail', { discussionId: second.id })).interactionRequests;
+  await rpc('interaction', { discussionId: second.id, requestId: request.id, answer: { value: 'The second one' } });
+  await expect.poll(async () => (await rpc('get', { discussionId: second.id })).status).toBe('completed');
+  await rpc('send', { discussionId: second.id, text: 'Please save a note' });
   await expect.poll(async () => (await rpc('storage', { sourceId: page.url() })).workingFiles).toBe(1);
-  await expect.poll(async () => (await rpc('get', { sessionId: second.id })).status).toBe('completed');
+  await expect.poll(async () => (await rpc('get', { discussionId: second.id })).status).toBe('completed');
   await rpc('archivePage', { sourceId: page.url(), archived: true });
   assert.equal((await listed()).length, 0);
   await rpc('archivePage', { sourceId: page.url(), archived: false });
   assert.equal((await rpc('browse', { query: 'Example article' })).total, 2);
   const exported = await rpc('exportPage', { sourceId: page.url() });
   assert.equal(exported.snapshots.length, 1);
-  await rpc('send', { sessionId: second.id, text: 'Delegate a reading task' });
+  await rpc('send', { discussionId: second.id, text: 'Delegate a reading task' });
   await expect.poll(async () => (await listed()).filter(item => item.parentId).length).toBe(1);
   await expect.poll(async () => (await listed()).filter(item => item.status === 'running').length).toBe(0);
-  const branch = await rpc('fork', { sessionId: second.id });
-  assert.notEqual(branch.sessionId, second.sessionId);
-  assert.ok((await rpc('detail', { sessionId: branch.id })).messages.length);
-  await rpc('deleteDiscussions', { sessionIds: [branch.id, (await listed()).find(item => item.parentId).id] });
+  const branch = await rpc('fork', { discussionId: second.id });
+  assert.notEqual(branch.executionId, second.executionId);
+  assert.ok((await rpc('detail', { discussionId: branch.id })).messages.length);
+  await rpc('deleteDiscussions', { discussionIds: [branch.id, (await listed()).find(item => item.parentId).id] });
   const panelDraft = panel.getByRole('textbox', { name: 'Discussion draft' });
   const backToList = panel.getByRole('button', { name: 'Back to list' });
   await panelDraft.fill('Keep this draft while browsing');
@@ -437,11 +522,11 @@ try {
   await pdfDraft.press('Enter');
   await expect.poll(async () => (await listed())[0]?.status).toBe('running');
   const pdfId = (await listed())[0].id;
-  await expect.poll(async () => JSON.stringify((await rpc('detail', { sessionId: pdfId })).messages)).toContain('Streaming');
+  await expect.poll(async () => JSON.stringify((await rpc('detail', { discussionId: pdfId })).messages)).toContain('Streaming');
   await reader.getByRole('button', { name: 'Open in side panel' }).click();
   await expect(reader.locator('#discussion')).toBeHidden();
   await panel.getByRole('button', { name: 'Stop task' }).click();
-  await expect.poll(async () => (await rpc('get', { sessionId: pdfId })).status).toBe('cancelled');
+  await expect.poll(async () => (await rpc('get', { discussionId: pdfId })).status).toBe('cancelled');
   await reader.locator('#zoom').selectOption('1.5');
   await reader.getByRole('button', { name: 'Rotate', exact: true }).click();
   await reader.locator('#page').fill('8');
@@ -450,9 +535,11 @@ try {
   await panel.getByRole('button', { name: 'Locate passage', exact: true }).click();
   await expect(reader.locator('#page')).toHaveValue('1');
   await native.close();
-  await rpc('send', { sessionId: pdfId, text: 'A long response to interrupt' });
+  await rpc('send', { discussionId: pdfId, text: 'A long response to interrupt' });
   await reader.close();
   await expect.poll(async () => (await listed()).length).toBe(0);
+  await expect.poll(() => settings.evaluate(async () => (await chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })).length),
+    { timeout: 25000, intervals: [1000] }).toBe(0);
   assert.deepEqual(errors, []);
   console.log('Controlled Agent streaming, cross-view stop, shared Full history, tools, page data and cleanup passed.');
 } finally {

@@ -1,3 +1,7 @@
+import { PiBrowser } from '../client.js';
+import { marginBrand } from '../brand.js';
+import { readerUrl } from './urls.js';
+
 (() => {
   if (document.contentType !== 'application/pdf') return;
   const origin = `chrome-extension://${chrome.runtime.id}`;
@@ -15,8 +19,7 @@
   }
   button.addEventListener('click', () => {
     if (reader && !reader.closed) { reader.focus(); return; }
-    const target = new URL(chrome.runtime.getURL('pdf/reader.html'));
-    target.searchParams.set('url', source);
+    const target = new URL(readerUrl(source));
     if (handoff) target.searchParams.set('handoff', handoff);
     reader = window.open(target.href, '_blank');
   });

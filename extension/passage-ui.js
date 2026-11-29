@@ -1,9 +1,9 @@
-const passageActions = {
+export const passageActions = {
   quickIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8m-8 4h5"/></svg>',
   fullIcon: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 7h6m-6 4h6m-6 4h6"/></svg>',
 };
 
-function bindDiscussionDismissal(dismiss) {
+export function bindDiscussionDismissal(dismiss) {
   const lifetime = new AbortController();
   const options = { signal: lifetime.signal };
   let escapedOnKeyDown = false;
@@ -27,7 +27,7 @@ function bindDiscussionDismissal(dismiss) {
   return () => lifetime.abort();
 }
 
-function bindDiscussionMarker(button, { getOffset, setOffset, open, top = 8 }) {
+export function bindDiscussionMarker(button, { getOffset, setOffset, open, top = 8 }) {
   let anchor, drag = null, dragged = false;
   function place(left, y, limits = { left: 8, top: 8, right: innerWidth - 36, bottom: innerHeight - 36 }) {
     anchor = { left, top: y, limits };
@@ -83,7 +83,7 @@ function bindDiscussionMovement(section, handle, move) {
   });
 }
 
-const discussionWindow = {
+export const discussionWindow = {
   styles: '.discussion-window{position:fixed;padding-bottom:4px}.discussion-resize{position:absolute;right:1px;bottom:1px;width:18px;height:18px;padding:2px;border:0;border-radius:0 0 8px;background:transparent;color:#7d9c68;cursor:nwse-resize;touch-action:none}.discussion-resize svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.5}.discussion-resize:focus-visible{outline:2px solid #88a86b;outline-offset:-2px}',
   bind(section, handle, { top = 8, anchor, onResize }) {
     const resize = document.createElement('button');

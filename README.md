@@ -1,6 +1,6 @@
 # Margin
 
-Select a passage on a web page or PDF and open a Quick or Full discussion beside the text. Quick keeps a separate conversation for the passage. Full uses a shared document context and shows the questions and answers for the selected passage. The native side panel can return you to the source.
+Select a passage on a web page or PDF and open a Quick or Full discussion beside the text. Quick keeps a separate conversation for the passage. Full passages share the document context, agent, and model settings. Each passage shows its own questions and answers. The native side panel can return you to the source.
 
 On macOS or 64-bit Windows, write your first question and choose **Connect an account to send**. Install **Margin Connect** for the current user, then authorize your ChatGPT subscription or enter a DeepSeek API key. DeepSeek bills usage to your API balance. Return to the passage and send your draft. Both connections can stay active. Choose a model in the discussion or set an agent’s preferred model in **Margin settings**. Manage each connection under **Accounts**.
 

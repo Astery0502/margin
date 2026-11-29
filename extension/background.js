@@ -1,26 +1,25 @@
 import { nativeHost, nativeCommand } from './providers/native.js';
 import { directories, accountGeneration } from './providers/grant.js';
-import { voice, discardVoice, transferVoice, microphoneTabClosed } from './dictation/background.js';
-import { pdfSourceAction } from './pdf/background.js';
-import { sourceUrl, tabSource } from './pdf/urls.js';
+import { voice, discardVoice, discardInput, transferVoice, microphoneTabClosed, recordingViewDisconnected } from './dictation/background.js';
+import { locate } from './sources/background.js';
+import { sourceUrl, tabSource, viewSource } from './sources/urls.js';
 import * as store from './discussions/store.js';
-import { activateTab } from './tabs.js';
-import { hasTaskHost, taskCommand } from './agents/runtime.js';
+import { panelState, forgetDiscussions } from './sidepanel/state.js';
+import { offscreenUrl, offscreenCommand, taskCommand, scheduleOffscreenRelease } from './runtime/offscreen.js';
 import { executionSettings, modelOptions } from './agents/settings.js';
+import { isPanel, viewOwner } from './runtime/views.js';
 import { sourceLifecycle } from './lifecycle.js';
 
 const storageReady = chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
-const ports = new Set();
-// Native side panels may have no Chrome documentId. The isolated client supplies a per-view ID.
-const viewOwner = (sender, viewId) => sender.documentId || (isPanel(sender) && /^[a-f0-9]{32}$/.test(viewId) ? 'panel/' + viewId : null);
-const isPanel = sender => sender.url === chrome.runtime.getURL('sidepanel.html');
+const ports = new Map();
 
 let nextCapture = 0;
 let captureQueue = Promise.resolve();
 function notify(event) {
-  for (const port of ports) {
-    if (event.owner && event.owner !== viewOwner(port.sender, port.name.slice(11))) continue;
-    if (event.type !== 'account-changed' && !isPanel(port.sender) && tabSource(port.sender) !== event.sourceId) continue;
+  for (const [port, view] of ports) {
+    if (event.windowId !== undefined && view.windowId !== event.windowId) continue;
+    if (event.owner && event.owner !== view.owner) continue;
+    if (event.type !== 'account-changed' && !isPanel(port.sender) && view.sourceId !== event.sourceId) continue;
     try { port.postMessage(event); }
     catch (error) {
       // One failed delivery must not prevent the remaining views from receiving the event.
@@ -34,7 +33,7 @@ function notify(event) {
 async function recoverTasks() {
   for (const sourceId of await store.recoverInterrupted()) notify({ type: 'sessions', sourceId });
 }
-const resumed = hasTaskHost().then(exists => exists || recoverTasks());
+const resumed = offscreenCommand('has-task-worker', undefined, { start: false }).then(exists => exists || recoverTasks());
 
 const retention = sourceLifecycle(async sourceId => {
   await taskCommand({ action: 'closeSource', sourceId }, { start: false });
@@ -60,47 +59,35 @@ function capture(tab) {
 
 async function forget(ids, sourceId) {
   if (!ids.length) return;
-  const selection = await chrome.storage.session.get(['activeId', 'relatedId', 'panelInput']);
-  const keys = ['activeId', 'relatedId'].filter(key => ids.includes(selection[key]));
-  if (ids.includes(selection.panelInput?.sessionId)) keys.push('panelInput');
-  await chrome.storage.session.remove(keys);
-  notify({ type: 'removed', sessionIds: ids, sourceId });
+  await forgetDiscussions(ids);
+  notify({ type: 'removed', discussionIds: ids, sourceId });
 }
 
-async function locate(session) {
-  if (session.source.location.kind === 'pdf') return pdfSourceAction('locate', session);
-  const tabs = await chrome.tabs.query({});
-  const tab = tabs.find(tab => sourceUrl(tab.url) === session.sourceId);
-  if (!tab) throw new Error('Reopen the source tab before locating this passage.');
-  await activateTab(tab);
-  const response = await chrome.tabs.sendMessage(tab.id, { type: 'pi-source-content', action: 'locate', source: session.source });
-  if (response.error) throw new Error(response.error);
-}
-
-async function handle(action, values, sender, owner) {
+async function handle(action, values, sender, view, windowId) {
   if (action === 'panel') {
     const opening = chrome.sidePanel.open({ windowId: sender.tab.windowId });
     await opening;
-    if (values.sessionId) {
-      const session = await store.get(values.sessionId);
-      if (session.sourceId !== tabSource(sender)) throw new Error('The source page has changed.');
-      await chrome.storage.session.set({ activeId: session.id, relatedId: null, panelInput: { sessionId: session.id, input: values.input, fromOwner: owner } });
-      notify({ type: 'panel-session', sessionId: session.id });
+    if (values.discussionId) {
+      const session = await store.get(values.discussionId);
+      if (session.sourceId !== viewSource(sender)) throw new Error('The source page has changed.');
+      const handoffId = await panelState(windowId).handoff(session.id, values.input, view.owner);
+      notify({ type: 'panel-session', discussionId: session.id, windowId, handoffId });
     }
     return;
   }
   await resumed;
   await storageReady;
-  if (['browse', 'matchingDiscussionIds', 'snapshot', 'activate', 'panelInput', 'storage', 'archivePage', 'clearPageFiles', 'deleteDiscussions', 'deletePage', 'exportPage'].includes(action) && !isPanel(sender)) throw new Error('Open the side panel to browse discussions.');
-  const sourceId = tabSource(sender);
+  if (['browse', 'matchingDiscussionIds', 'snapshot', 'activate', 'panelInput', 'acceptPanelInput', 'storage', 'archivePage', 'clearPageFiles', 'deleteDiscussions', 'deletePage', 'exportPage'].includes(action) && !isPanel(sender)) throw new Error('Open the side panel to browse discussions.');
+  if (action === 'inputDiscard') return discardInput(view.owner, values.discussionId);
+  const sourceId = viewSource(sender);
   if (['list', 'prepareDiscussion'].includes(action) && (!sourceId || sourceId !== (values.sourceId || values.source?.id))) throw new Error('The source page has changed.');
   if (['storage', 'archivePage', 'clearPageFiles', 'exportPage', 'deletePage'].includes(action) && !sourceUrl(values.sourceId)) throw new Error('Choose a source page first.');
   if (action === 'detail') {
-    const detail = await store.detail(values.sessionId, values.cursor);
+    const detail = await store.detail(values.discussionId, values.cursor);
     if (!isPanel(sender) && detail.sourceId !== sourceId) throw new Error('This discussion belongs to another source.');
     return detail;
   }
-  const session = values.sessionId && !values.sessionId.startsWith('draft:') ? await store.get(values.sessionId) : null;
+  const session = values.discussionId && !values.discussionId.startsWith('draft:') ? await store.get(values.discussionId) : null;
   if (session && !isPanel(sender) && sourceId !== session.sourceId) throw new Error('This discussion belongs to another source.');
   switch (action) {
     case 'modelPreview': return modelOptions('preview');
@@ -111,7 +98,7 @@ async function handle(action, values, sender, owner) {
     case 'locate': return locate(session);
     case 'edit': {
       const result = await store.edit(session.id, { archived: values.archived });
-      notify({ type: 'sessions', sourceId: result.sourceId, change: { sessionId: result.id, sourceId: result.sourceId } });
+      notify({ type: 'sessions', sourceId: result.sourceId, change: { discussionId: result.id, sourceId: result.sourceId } });
       return result;
     }
     case 'connectAccount': {
@@ -122,28 +109,22 @@ async function handle(action, values, sender, owner) {
     case 'models': return modelOptions();
     case 'model': {
       const settings = await executionSettings(values.agentId ? values : { ...session, ...values });
-      const result = await store.edit(session.id, settings);
+      const result = await store.edit(session.id, settings, values.settingsRevision ?? session.settingsRevision);
       notify({ type: 'sessions', sourceId: session.sourceId });
       return result;
     }
     case 'capabilities': return { dictation: true };
     case 'dictationStatus': return { ready: true };
     case 'captureImage': return capture(sender.tab);
-    case 'snapshot': return chrome.storage.session.get(['relatedId', 'activeId']);
+    case 'snapshot': return panelState(windowId).snapshot();
     case 'relate':
-      await chrome.storage.session.set({ relatedId: values.sessionId });
-      notify({ type: 'related', sessionId: values.sessionId });
+      await panelState(windowId).relate(session.id);
+      notify({ type: 'related', discussionId: session.id, windowId });
       return;
-    case 'activate': return chrome.storage.session.set({ activeId: values.sessionId, relatedId: null });
-    case 'panelInput':
-      return navigator.locks.request('panel-input', async () => {
-        const { panelInput } = await chrome.storage.session.get('panelInput');
-        if (panelInput?.sessionId !== values.sessionId) return null;
-        await transferVoice(session.id, session.sourceId, panelInput.fromOwner, owner);
-        await chrome.storage.session.remove('panelInput');
-        return panelInput.input;
-      });
-    case 'inputDiscard': return discardVoice(sourceId, [values.sessionId]);
+    case 'activate': return panelState(windowId).activate(session.id);
+    case 'panelInput': return panelState(windowId).input(session.id, values.handoffId);
+    case 'acceptPanelInput':
+      return panelState(windowId).accept(session.id, values.handoffId, fromOwner => transferVoice(session.id, session.sourceId, fromOwner, view));
     case 'settings': return chrome.runtime.openOptionsPage();
     case 'browse': return store.browse(values);
     case 'matchingDiscussionIds': return store.matchingDiscussionIds(values);
@@ -169,17 +150,18 @@ async function handle(action, values, sender, owner) {
         const tab = await chrome.tabs.get(sender.tab.id);
         if (!sourceId || values.source?.id !== sourceId || sourceUrl(values.source.url) !== sourceId || sourceId !== tabSource(tab)) throw new Error('Open the source page to start a discussion.');
         const discussion = await store.createDiscussion({ ...values, settings }, tab.id);
+        notify({ type: 'sessions', sourceId });
         // A close between validation and commit may have seen no owner yet.
         if (!await chrome.tabs.get(tab.id).catch(() => null)) retention.closed(tab.id).catch(console.error);
         return discussion;
       });
     case 'send': {
       const generation = await accountGeneration(session.model.id, session.model.provider);
-      return retention.perform(session.sourceId, () => taskCommand({ action, sessionId: session.id, values: { ...values, generation, authorizedModel: session.model.id } }));
+      return retention.perform(session.sourceId, () => taskCommand({ action, discussionId: session.id, values: { ...values, settingsRevision: values.settingsRevision ?? session.settingsRevision, generation, authorizedModel: session.model.id } }));
     }
     case 'stop':
     case 'interaction':
-      return retention.perform(session.sourceId, () => taskCommand({ action, sessionId: session.id, values }));
+      return retention.perform(session.sourceId, () => taskCommand({ action, discussionId: session.id, values }));
     case 'fork': {
       const branch = await retention.perform(session.sourceId, () => store.fork(session.id));
       notify({ type: 'sessions', sourceId: session.sourceId });
@@ -190,7 +172,7 @@ async function handle(action, values, sender, owner) {
 }
 
 chrome.runtime.onConnect.addListener(port => {
-  if (port.name === 'margin-response' && port.sender.url === chrome.runtime.getURL('agents/host.html')) {
+  if (port.name === 'margin-response' && port.sender.url === offscreenUrl) {
     const native = chrome.runtime.connectNative(nativeHost);
     port.onMessage.addListener(request => {
       if (!['response', 'deepseek-response'].includes(request.op)) { port.disconnect(); native.disconnect(); return; }
@@ -205,11 +187,18 @@ chrome.runtime.onConnect.addListener(port => {
     });
     return;
   }
-  if (!/^pi-sources\/[0-9a-f]{32}$/.test(port.name)) return;
-  ports.add(port);
-  port.onDisconnect.addListener(() => ports.delete(port));
+  const match = /^pi-sources\/([0-9a-f]{32})(?:\/(\d+))?$/.exec(port.name);
+  if (!match) return;
+  const windowId = isPanel(port.sender) ? port.sender.tab?.windowId ?? Number(match[2]) : undefined;
+  const owner = viewOwner(port.sender, match[1]);
+  ports.set(port, { owner, windowId, sourceId: viewSource(port.sender) });
+  port.onDisconnect.addListener(() => {
+    ports.delete(port);
+    recordingViewDisconnected(owner).catch(console.error);
+  });
 });
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
+  const view = { owner: viewOwner(sender, message.viewId), viewId: message.viewId, tabId: sender.tab?.id, documentId: sender.documentId };
   const fromConnectionPage = sender.url?.split(/[?#]/)[0] === chrome.runtime.getURL('connect.html');
   if (message.type === 'margin-stop-account-tasks' && fromConnectionPage) {
     taskCommand({ action: 'stopProvider', provider: message.provider === 'deepseek' ? 'deepseek' : 'openai' }, { start: false }).then(() => respond({}), error => respond({ error: error.message }));
@@ -228,28 +217,33 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'pi-dictation') {
     const dispatch = async () => {
       const { sessionId, action } = message;
-      const sourceId = isPanel(sender) && sessionId ? (await store.get(sessionId)).sourceId : tabSource(sender);
-      return voice(action, sessionId, sourceId, sender, message.recordingId, notify, viewOwner(sender, message.viewId));
+      const sourceId = isPanel(sender) && sessionId ? (await store.get(sessionId)).sourceId : viewSource(sender);
+      return voice(action, sessionId, sourceId, sender, message.recordingId, notify, view);
     };
     dispatch().then(result => respond({ result }), error => respond({ error: error.message }));
     return true;
   }
-  if (message.type === 'voice-event' && sender.url === chrome.runtime.getURL('agents/host.html')) {
+  if (message.type === 'voice-event' && sender.url === offscreenUrl) {
     notify(message.event);
     respond({});
     return;
   }
-  if (message.type === 'task-host-failed' && sender.url === chrome.runtime.getURL('agents/host.html')) {
-    recoverTasks().then(() => respond({}), error => respond({ error: error.message }));
+  if (message.type === 'task-host-failed' && sender.url === offscreenUrl) {
+    recoverTasks().finally(scheduleOffscreenRelease).then(() => respond({}), error => respond({ error: error.message }));
     return true;
   }
-  if (message.type === 'task-event' && sender.url === chrome.runtime.getURL('agents/host.html')) {
+  if (message.type === 'task-event' && sender.url === offscreenUrl) {
     notify(message.event);
+    if (message.event.type === 'sessions') scheduleOffscreenRelease();
     respond({});
     return;
   }
   if (message.type !== 'pi-sources') return;
-  handle(message.action, message.values || {}, sender, viewOwner(sender, message.viewId)).then(result => respond({ result }), error => respond({ error: error.message, code: error.code }));
+  // Normalize the previous private message names at the transport boundary.
+  const { sessionId: discussionId, sessionIds: discussionIds, ...fields } = message.values || {};
+  const values = { discussionId, discussionIds, ...fields };
+  const windowId = sender.tab?.windowId ?? (isPanel(sender) ? message.windowId : undefined);
+  handle(message.action, values, sender, view, windowId).then(result => respond({ result }), error => respond({ error: error.message, code: error.code, context: error.context }));
   return true;
 });
 

@@ -1,4 +1,4 @@
-const modelPreferences = {
+export default {
   normalize({ agentId, model, thinking, tier }) {
     const levels = model?.thinkingLevels;
     return {
@@ -14,6 +14,3 @@ const modelPreferences = {
     return value ? value[0].toUpperCase() + value.slice(1) : '';
   },
 };
-
-if (typeof module === 'undefined') globalThis.MarginModelPreferences = modelPreferences;
-else module.exports = modelPreferences;

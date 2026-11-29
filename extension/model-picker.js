@@ -1,5 +1,5 @@
 // A native listbox keeps model browsing bounded, including in older Chromium versions.
-class MarginModelPicker {
+export class MarginModelPicker {
   constructor(root, label, onChoose) {
     const shadow = root.attachShadow({ mode: 'open' });
     this.label = label;

@@ -1,4 +1,4 @@
-const PiSourceAnchors = (() => {
+export const PiSourceAnchors = (() => {
   const children = node => [...node.childNodes].filter(child => !(child.nodeType === Node.ELEMENT_NODE && child.hasAttribute('data-pi-source-ui')));
   function path(node) {
     const result = [];
@@ -42,17 +42,16 @@ const PiSourceAnchors = (() => {
     if (container.closest('[data-pi-source-ui]')) return null;
     return range;
   }
-  function source(range) {
+  function source(range, url) {
     range = selectionRange(range);
     if (!range) return null;
     const selection = range.toString();
-    const url = new URL(location.href); url.hash = '';
     const blocks = [...document.body.querySelectorAll('p,li,blockquote,pre,h1,h2,h3,h4,h5,h6')].filter(node => !node.closest('[data-pi-source-ui]'));
     return {
-      id: url.href, title: document.title, url: url.href, selection,
+      id: url, title: document.title, url, selection,
       location: { start: point(range.startContainer, range.startOffset), end: point(range.endContainer, range.endOffset) },
       positionLabel: `Passage ${Math.max(0, blocks.indexOf(block(range))) + 1}`,
-      citationUrl: `${url.href}#:~:text=${encodeURIComponent(selection)}`,
+      citationUrl: `${url}#:~:text=${encodeURIComponent(selection)}`,
     };
   }
   function range(source) {

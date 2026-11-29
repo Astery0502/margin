@@ -1,4 +1,4 @@
-import { tabSource } from './pdf/urls.js';
+import { tabSource } from './sources/urls.js';
 import * as store from './discussions/store.js';
 
 export function sourceLifecycle(removeDocument) {

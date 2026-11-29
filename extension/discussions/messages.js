@@ -1,5 +1,10 @@
-globalThis.PiMessages = (() => {
-  const stylesheet = globalThis.chrome?.runtime?.getURL ? chrome.runtime.getURL('shared/katex.min.css') : new URL('katex.min.css', document.currentScript.src).href;
+import { Marked, Tokenizer } from 'marked';
+import DOMPurify from 'dompurify';
+import katex from 'katex';
+import markdownMath from './markdown-math.js';
+
+export const PiMessages = (() => {
+  const stylesheet = chrome.runtime.getURL('shared/katex.min.css');
   // Font faces in a shadow stylesheet are not registered with the document.
   const fontsReady = fetch(stylesheet).then(async response => {
     const sheet = new CSSStyleSheet();
@@ -32,7 +37,7 @@ globalThis.PiMessages = (() => {
     const tag = token.type === 'displayMath' ? 'div' : 'span';
     return `<${tag} data-pi-math="${index}"></${tag}>`;
   }
-  const markdown = new marked.Marked(PiMarkdownMath(marked.Tokenizer, equationPlaceholder));
+  const markdown = new Marked(markdownMath(Tokenizer, equationPlaceholder));
 
   function text(message) {
     return typeof message.content === 'string' ? message.content : (message.content || []).filter(part => part.type === 'text').map(part => part.text).join('\n');

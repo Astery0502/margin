@@ -1,8 +1,9 @@
-import { copyTestExtension, launchTestExtension } from './fixtures/native-extension.mjs';
+import { build } from 'esbuild';
+import { copyTestExtension, launchTestExtension, panelRequest } from './fixtures/native-extension.mjs';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
-import { access, appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { createServer as createTlsServer } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -129,18 +130,8 @@ try {
       '--ignore-certificate-errors-spki-list=' + spki],
   });
   await copyTestExtension(extension);
-  // Drop reader notifications in this fixture while leaving detail requests and the panel connected.
-  await appendFile(join(extension, 'client.js'), `{
-    const subscribe = PiBrowser.subscribe;
-    PiBrowser.subscribe = listener => subscribe(event => {
-      if (document.documentElement?.hasAttribute('data-miss-task-updates') &&
-          ['message', 'sessions', 'interaction'].includes(event.type)) {
-        if (event.type === 'sessions') document.documentElement.setAttribute('data-miss-task-updates', 'dropped');
-        return;
-      }
-      listener(event);
-    });
-  }`);
+  await build({ entryPoints: ['extension/content.js'], outfile: join(extension, 'content.js'), format: 'iife', bundle: true,
+    inject: ['checks/fixtures/drop-task-updates.js'], target: 'chrome130' });
   context = await launch();
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   // Node URL treats the extension scheme as opaque.
@@ -243,10 +234,11 @@ try {
   await expect(draft).toHaveValue('Keep my question.');
   assert.equal(calls, 0);
   await page.getByRole('button', { name: 'Send', exact: true }).click();
-  const detail = async () => panel.evaluate(async () => {
-    const [entry] = (await PiBrowser.request('browse')).sessions;
-    return entry && PiBrowser.request('detail', { sessionId: entry.id });
-  });
+  const rpc = (action, values) => panelRequest(panel, action, values);
+  const detail = async () => {
+    const [entry] = (await rpc('browse')).sessions;
+    return entry && rpc('detail', { discussionId: entry.id });
+  };
   await expect.poll(async () => { const entry = await detail(); if (entry?.error) throw new Error(entry.error); return JSON.stringify({ calls, status: entry?.status, messages: entry?.messages, error: entry?.error }); }).toContain('First passage');
   await expect(page.getByText('First passage', { exact: true })).toBeVisible();
   await expect(page.locator('#activity')).toBeVisible();
@@ -267,7 +259,7 @@ try {
   // Exercise disconnection while another authorized stream is still open.
   const control = await context.newPage();
   await control.goto(extensionOrigin + 'connect.html');
-  const sessionId = (await detail()).id;
+  const discussionId = (await detail()).id;
   const deepseek = await context.newPage();
   await deepseek.goto(extensionOrigin + 'options.html');
   await deepseek.getByRole('link', { name: 'Manage DeepSeek connection' }).click();
@@ -279,18 +271,17 @@ try {
   await expect(deepseek.locator('#status')).toContainText('declined');
   await connectKey('fixture-deepseek');
   await expect(deepseek.locator('#status')).toHaveText('Connected to DeepSeek.');
-  const modelIds = () => panel.evaluate(async () => (await PiBrowser.request('models')).models.map(model => model.id));
+  const modelIds = async () => (await rpc('models')).models.map(model => model.id);
   assert.deepEqual(await modelIds(), [...availableModels, 'deepseek-flash']);
-  const switchModel = id => panel.evaluate(({ sessionId, id }) =>
-    PiBrowser.request('model', { sessionId, model: { id } }), { sessionId, id });
+  const switchModel = id => rpc('model', { discussionId, model: { id } });
   await switchModel('deepseek-flash');
-  await panel.evaluate(sessionId => PiBrowser.request('send', { sessionId, text: 'Read with DeepSeek' }), sessionId);
+  await rpc('send', { discussionId, text: 'Read with DeepSeek' });
   await expect.poll(async () => { const entry = await detail(); if (entry.error) throw new Error(entry.error); return entry.status; }).toBe('completed');
   assert.match(JSON.stringify((await detail()).messages), /DeepSeek discussed the passage/);
   await switchModel('gpt-6.2-sol');
-  await panel.evaluate(sessionId => PiBrowser.request('send', { sessionId, text: 'Check rate limit' }), sessionId);
+  await rpc('send', { discussionId, text: 'Check rate limit' });
   await expect.poll(async () => (await detail()).error).toMatch(/429.*usage limits/);
-  await panel.evaluate(sessionId => PiBrowser.request('send', { sessionId, text: 'Keep my question in this follow-up.' }), sessionId);
+  await rpc('send', { discussionId, text: 'Keep my question in this follow-up.' });
   await expect.poll(() => calls).toBe(2);
   await deepseek.getByRole('button', { name: 'Disconnect account' }).click();
   await expect(deepseek.getByLabel('DeepSeek API key')).toBeVisible();

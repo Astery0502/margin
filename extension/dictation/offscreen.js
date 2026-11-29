@@ -50,17 +50,21 @@ const recorder = new DictationRecorder({
   onLevel(level, sessionId) { notify({ type: 'dictation-level', level, sessionId }); },
 });
 
-async function operate({ action, sessionId, sourceId, ids, owner, fromOwner, recordingId, language }) {
-  if (action === 'discard') {
-    const matches = (id, source) => source === sourceId && (!ids || ids.includes(id));
-    for (const [id, result] of results) if (matches(id, result.sourceId)) results.delete(id);
-    if (target && matches(target.sessionId, target.sourceId)) await recorder.cancel();
+export async function runVoiceCommand({ action, sessionId, sourceId, ids, owner, fromOwner, recordingId, language }) {
+  if (action === 'discard' || action === 'releaseView') {
+    const matches = (id, entry) => action === 'releaseView'
+      ? entry.owner === owner && (!sessionId || id === sessionId)
+      : entry.sourceId === sourceId && (!ids || ids.includes(id));
+    for (const [id, result] of results) if (matches(id, result)) results.delete(id);
+    if (target && matches(target.sessionId, target)) await recorder.cancel();
     return;
   }
   const result = results.get(sessionId);
   if (action === 'handoff') {
-    if (result?.sourceId === sourceId && result.owner === fromOwner) result.owner = owner;
-    if (target?.sessionId === sessionId && target.sourceId === sourceId && target.owner === fromOwner) {
+    const moveResult = result?.sourceId === sourceId && result.owner === fromOwner;
+    const moveRecording = recorder.task && target.sessionId === sessionId && target.sourceId === sourceId && target.owner === fromOwner;
+    if (moveResult) result.owner = owner;
+    if (moveRecording) {
       notify({ type: 'dictation', state: 'idle', sessionId: null });
       target.owner = owner;
       notify({ type: 'dictation', ...state });
@@ -99,8 +103,4 @@ async function operate({ action, sessionId, sourceId, ids, owner, fromOwner, rec
   return state;
 }
 
-chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (message.type !== 'voice-command' || sender.url !== chrome.runtime.getURL('background.js')) return;
-  operate(message.command).then(result => respond({ result }), error => respond({ error: error.message }));
-  return true;
-});
+export function voiceIdle() { return !recorder.task && !results.size; }
