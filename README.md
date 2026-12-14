@@ -4,11 +4,13 @@ Select a passage on a web page or PDF and open a Quick or Full discussion beside
 
 On macOS or 64-bit Windows, write your first question and choose **Connect an account to send**. Install **Margin Connect** for the current user, then authorize your ChatGPT subscription or enter a DeepSeek API key. DeepSeek bills usage to your API balance. Return to the passage and send your draft. Both connections can stay active. Choose a model in the discussion or set an agent’s preferred model in **Margin settings**. Manage each connection under **Accounts**.
 
+Margin checks your ChatGPT model list when you open a discussion or its model settings. It caches the list for five minutes. New text models appear automatically when your account gains access. Install the latest Margin Connect to get the reasoning, Fast mode and image options reported by your account. When those details are missing, Margin uses its built-in catalog or offers text chat for unfamiliar models. Your saved model preference stays the same.
+
 Your first transcription downloads a speech model (about 44 MB) from Hugging Face. Margin verifies and caches it in your browser so later recordings can be transcribed offline. Recordings stay on your device. Dictation recognizes Mandarin Chinese and English automatically. You can use both in one recording. A short pause when switching languages can improve recognition. To use a fixed language, choose it under **Margin settings → Dictation → Spoken language**. Stop recording to add the transcript to your draft.
 
 ## Install a GitHub build
 
-1. Download `Margin-Chromium.zip` from the [GitHub release assets](https://github.com/Astery0502/margin/releases/tag/v0.1.0-preview.5) and extract it to a folder you will keep.
+1. Download `Margin-Chromium.zip` from the [GitHub release assets](https://github.com/Astery0502/margin/releases/tag/v0.1.0-preview.6) and extract it to a folder you will keep.
 2. Open `chrome://extensions` in Chrome or `edge://extensions` in Edge. Enable **Developer mode**, choose **Load unpacked**, and select the extracted `dist` folder containing `manifest.json`.
 3. Open a web page or PDF and select a passage to start a discussion. To send a question, use the connection page to install the bundled Margin Connect helper for macOS 14 or later, or 64-bit Windows.
 

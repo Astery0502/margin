@@ -14,7 +14,7 @@ const root = await mkdtemp(join(tmpdir(), 'margin-connect-check-'));
 const extension = join(root,'extension');
 const issuer = 'https://auth.openai.com';
 const clientId = 'oaiapp_fixture';
-const availableModels = ['gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra'];
+const availableModels = ['gpt-6.2-astra', 'gpt-6.3-astra', 'gpt-6.2-sol', 'gpt-6.1-terra', 'fixture-new'];
 const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
 const jwk = { ...publicKey.export({ format: 'jwk' }), alg: 'RS256', kid: 'fixture' };
 const encode = value => Buffer.from(JSON.stringify(value)).toString('base64url');
@@ -71,17 +71,35 @@ const server = createServer(async (req, res) => {
       }
       case '/v1/models':
         assert.equal(req.headers.authorization, 'Bearer renewed');
-        return json({ models: availableModels.map(slug => ({ slug, visibility: 'list' })) });
+        return json({ models: [...availableModels.map(slug => ({
+          slug, visibility: 'list',
+          ...(slug === 'fixture-new' && { display_name: 'New Reader', input_modalities: ['text', 'image'],
+            supported_reasoning_levels: [{ effort: 'medium' }, { effort: 'xhigh' }, { effort: 'unsupported' }],
+            service_tiers: [{ id: 'priority' }], context_window: 123456 }),
+          ...(slug === 'gpt-6.2-sol' && { supported_reasoning_levels: [], service_tiers: [], input_modalities: ['text'] }),
+        })), { slug: 'fixture-hidden', visibility: 'hide' }] });
       case '/v1/responses': {
         assert.equal(req.headers.authorization, 'Bearer renewed');
         const payload = JSON.parse(body);
-        assert.equal(payload.model, 'gpt-6.2-sol');
+        const rateLimit = JSON.stringify(payload.input.at(-1)).includes('Check rate limit');
+        assert.equal(payload.model, rateLimit ? 'gpt-6.2-sol' : calls ? 'fixture-new' : 'gpt-6.3-astra');
+        if (!calls) {
+          assert.equal(payload.reasoning.effort, 'high');
+          assert.equal(payload.service_tier, 'priority');
+        }
         assert.equal(payload.stream, true); assert.equal(payload.store, false);
         assert.match(JSON.stringify(payload.input), /Keep my question/);
         assert.ok(!('background' in payload) && !('max_output_tokens' in payload));
         assert.ok(!payload.tools && !payload.input.some(item => item.role === 'system'));
         assert.ok(payload.input.some(item => item.type === 'additional_tools' && item.tools.some(tool => tool.name === 'ask_reader')));
-        if (JSON.stringify(payload.input.at(-1)).includes('Check rate limit')) return res.writeHead(429).end();
+        if (rateLimit) {
+          assert.ok(!payload.reasoning && !payload.service_tier);
+          return res.writeHead(429).end();
+        }
+        if (calls) {
+          assert.equal(payload.reasoning.effort, 'xhigh');
+          assert.equal(payload.service_tier, 'priority');
+        }
         calls++;
         const finishStream = new Promise(resolve => {
           release = resolve;
@@ -271,21 +289,41 @@ try {
   await expect(deepseek.locator('#status')).toContainText('declined');
   await connectKey('fixture-deepseek');
   await expect(deepseek.locator('#status')).toHaveText('Connected to DeepSeek.');
-  const modelIds = async () => (await rpc('models')).models.map(model => model.id);
-  assert.deepEqual(await modelIds(), [...availableModels, 'deepseek-flash']);
   const switchModel = id => rpc('model', { discussionId, model: { id } });
+  const models = (await rpc('models')).models;
+  assert.deepEqual(models.map(model => model.id), [...availableModels, 'deepseek-flash']);
+  const added = models.find(model => model.id === 'fixture-new');
+  assert.equal(added.name, 'New Reader');
+  assert.deepEqual(added.input, ['text', 'image']);
+  assert.equal(added.contextWindow, 123456);
+  assert.deepEqual(added.thinkingLevels, ['medium', 'xhigh']);
+  assert.deepEqual(added.speedTiers, ['default', 'fast']);
+  const restricted = models.find(model => model.id === 'gpt-6.2-sol');
+  assert.deepEqual(restricted.input, ['text']);
+  assert.deepEqual(restricted.thinkingLevels, ['off']);
+  assert.deepEqual(restricted.speedTiers, []);
+  const preferences = await context.newPage();
+  await preferences.goto(extensionOrigin + 'options.html');
+  await expect(preferences.getByRole('button', { name: /^Preferred model:/ })).toBeVisible();
+  await preferences.getByRole('button', { name: /^Preferred model:/ }).click();
+  await preferences.getByRole('option', { name: 'New Reader' }).click();
+  await expect(preferences.locator('#thinking option')).toHaveText(['Medium', 'Extra high']);
+  await expect(preferences.locator('#tier')).toBeVisible();
+  await preferences.close();
   await switchModel('deepseek-flash');
   await rpc('send', { discussionId, text: 'Read with DeepSeek' });
   await expect.poll(async () => { const entry = await detail(); if (entry.error) throw new Error(entry.error); return entry.status; }).toBe('completed');
   assert.match(JSON.stringify((await detail()).messages), /DeepSeek discussed the passage/);
   await switchModel('gpt-6.2-sol');
+  await assert.rejects(rpc('send', { discussionId, text: 'Image draft', images: [{}] }), /supports images/);
   await rpc('send', { discussionId, text: 'Check rate limit' });
   await expect.poll(async () => (await detail()).error).toMatch(/429.*usage limits/);
+  await rpc('model', { discussionId, model: { id: 'fixture-new' }, thinking: 'xhigh', tier: 'fast' });
   await rpc('send', { discussionId, text: 'Keep my question in this follow-up.' });
   await expect.poll(() => calls).toBe(2);
   await deepseek.getByRole('button', { name: 'Disconnect account' }).click();
   await expect(deepseek.getByLabel('DeepSeek API key')).toBeVisible();
-  assert.deepEqual(await modelIds(), availableModels);
+  assert.deepEqual((await rpc('models')).models.map(model => model.id), availableModels);
   assert.equal((await detail()).status, 'running');
   assert.equal(streamClosed, false);
   await control.getByRole('button', { name: 'Disconnect account' }).click();

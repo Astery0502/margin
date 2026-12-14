@@ -73,7 +73,7 @@ function toolsFor(task, enabled) {
         if (closing.has(task.run.sourceId)) throw new Error('The source page is closing.');
         const child = await store.childDiscussion(task.run.activeId, question);
         signal.throwIfAborted();
-        await operate({ action: 'send', discussionId: child.id, values: { text: question, passage: child.source, generation: task.generation, authorizedModel: task.run.settings.model.id } });
+        await operate({ action: 'send', discussionId: child.id, values: { text: question, passage: child.source, generation: task.generation, authorizedModel: task.run.settings.model } });
         return textResult(child.id);
       },
     }, {
@@ -86,7 +86,7 @@ function toolsFor(task, enabled) {
         if (action === 'stop') await operate({ action: 'stop', discussionId: id });
         if (action === 'continue') {
           if (!text?.trim()) throw new Error('Provide the question for the child task.');
-          await operate({ action: 'send', discussionId: id, values: { text, generation: task.generation, authorizedModel: task.run.settings.model.id } });
+          await operate({ action: 'send', discussionId: id, values: { text, generation: task.generation, authorizedModel: task.run.settings.model } });
         }
         if (action === 'wait' && tasks.has(run.id)) {
           let abort, timer;

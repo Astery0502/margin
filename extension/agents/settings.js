@@ -4,7 +4,7 @@ import { unavailableModel } from '../providers/grant.js';
 
 const initial = {
   id: 'reader', name: 'Reader', instructions: 'Discuss the selected passage in the context of the reader’s question.',
-  modelId: 'gpt-6.2-sol', thinking: 'high', tier: 'fast', tools: ['ask'],
+  modelId: 'gpt-6.3-astra', thinking: 'high', tier: 'fast', tools: ['ask'],
 };
 
 export async function profiles() {
@@ -24,12 +24,12 @@ export async function saveProfiles({ items, selected }) {
 }
 
 export async function modelOptions(mode = 'refresh') {
-  const [{ items, selected }, { connected, models }, bundled] = await Promise.all([profiles(), modelCatalog(mode), bundledModels()]);
+  const [{ items, selected }, { connected, models, expires }, bundled] = await Promise.all([profiles(), modelCatalog(mode), bundledModels()]);
   const agents = items.map(agent => {
     const model = connected === null ? bundled.get(agent.modelId) : models.find(item => item.id === agent.modelId) || models[0];
     return { id: agent.id, name: agent.name, defaults: settingsFor(agent, model) };
   });
-  return { connected, models, agents, defaults: agents.find(agent => agent.id === selected)?.defaults };
+  return { connected, models, expires, agents, defaults: agents.find(agent => agent.id === selected)?.defaults };
 }
 
 function settingsFor(agent, model, changes = {}) {

@@ -1,5 +1,6 @@
 import { nativeHost, nativeCommand } from './providers/native.js';
-import { directories, accountGeneration } from './providers/grant.js';
+import { directories } from './providers/grant.js';
+import { authorizeModel } from './providers/catalog.js';
 import { voice, discardVoice, discardInput, transferVoice, microphoneTabClosed, recordingViewDisconnected } from './dictation/background.js';
 import { locate } from './sources/background.js';
 import { sourceUrl, tabSource, viewSource } from './sources/urls.js';
@@ -156,8 +157,11 @@ async function handle(action, values, sender, view, windowId) {
         return discussion;
       });
     case 'send': {
-      const generation = await accountGeneration(session.model.id, session.model.provider);
-      return retention.perform(session.sourceId, () => taskCommand({ action, discussionId: session.id, values: { ...values, settingsRevision: values.settingsRevision ?? session.settingsRevision, generation, authorizedModel: session.model.id } }));
+      const authorization = await authorizeModel(session.model);
+      if (values.images?.length && !authorization.authorizedModel.input.includes('image')) {
+        throw Object.assign(new Error('Choose a model that supports images before sending.'), { code: 'MODEL_UNAVAILABLE' });
+      }
+      return retention.perform(session.sourceId, () => taskCommand({ action, discussionId: session.id, values: { ...values, settingsRevision: values.settingsRevision ?? session.settingsRevision, ...authorization } }));
     }
     case 'stop':
     case 'interaction':

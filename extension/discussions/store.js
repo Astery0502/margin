@@ -1,4 +1,6 @@
+import { modelsAreEqual } from '@earendil-works/pi-ai/models';
 import { openDB } from 'idb';
+import preferences from '../agents/model-preferences.js';
 import { findPassage } from './passages.js';
 
 const database = openDB('margin', 2, {
@@ -84,7 +86,7 @@ export async function createDiscussion({ source, includeFullText, text, settings
   if (run) {
     if (run.status === 'running') throw new Error('Another discussion on this document is running.');
     const previous = run.settings;
-    if (previous.agentId !== settings.agentId || previous.model.id !== settings.model.id || previous.model.provider !== settings.model.provider ||
+    if (previous.agentId !== settings.agentId || !modelsAreEqual(previous.model, settings.model) ||
         previous.thinking !== settings.thinking || previous.tier !== settings.tier) await replaceSettings(tx, run, settings);
   }
   const existing = current && match(current.items, source);
@@ -308,7 +310,7 @@ function checkRevision(run, revision) {
 
 export function checkSendSettings(run, { settingsRevision, authorizedModel }) {
   checkRevision(run, settingsRevision);
-  if (run.settings.model.id !== authorizedModel) throw new Error('The selected model changed. Review it and send again.');
+  if (!modelsAreEqual(run.settings.model, authorizedModel)) throw new Error('The selected model changed. Review it and send again.');
 }
 
 // The token identifies one run, even if a stopped discussion is immediately resumed.
@@ -317,6 +319,8 @@ export async function begin(id, input) {
   const { item, run } = await lookup(id, tx);
   checkSendSettings(run, input);
   if (run.status === 'running') throw new Error('Another task is already running in this discussion.');
+  // Use current account capabilities even when this discussion predates the catalog refresh.
+  Object.assign(run.settings, preferences.normalize({ ...run.settings, model: input.authorizedModel }));
   const token = crypto.randomUUID();
   Object.assign(run, { token, status: 'running', activeId: id, partial: null, error: null, queuedMessages: {}, interactionRequests: [] });
   await tx.objectStore('executions').put(run);

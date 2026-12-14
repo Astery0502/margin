@@ -151,6 +151,7 @@ export class PiConversation {
       if (options.matches(':popover-open')) { options.hidePopover(); return; }
       options.showPopover();
       this.positionModelOptions();
+      if (Date.now() >= this.modelsExpireAt) this.loadModels(true);
     });
     this.$('thinking').onchange = () => this.changeModelSettings({ thinking: this.$('thinking').value });
     this.$('tier').onchange = () => this.changeModelSettings({ tier: this.$('tier').checked ? 'fast' : 'default' });
@@ -198,7 +199,8 @@ export class PiConversation {
     } catch (error) { if (current()) this.error(error); }
   }
 
-  applyModelOptions({ models, defaults, agents, connected }) {
+  applyModelOptions({ models, defaults, agents, connected, expires }) {
+    this.modelsExpireAt = expires;
     this.models = models;
     this.defaults = defaults;
     this.agents = agents;
@@ -694,16 +696,16 @@ export class PiConversation {
     const recovering = recording && this.voice.state === 'error';
     const full = this.session?.source.includeFullText || this.prepared?.includeFullText;
     this.$('shared-settings').hidden = !full || Boolean(this.session?.forkedFrom || this.session?.parentId);
-    const settings = this.session || this.selectedSettings || this.defaults;
-    if (settings?.agentId) this.$('agent').value = settings.agentId;
-    const model = settings?.model;
+    const selection = this.session || this.selectedSettings || this.defaults;
+    if (selection?.agentId) this.$('agent').value = selection.agentId;
+    const model = this.modelCapabilities;
     if (model) {
-      const capability = this.modelCapabilities;
+      const settings = MarginModelPreferences.normalize({ ...selection, model });
       this.modelPicker.select(model.id, model.name);
       this.$('model-control').hidden = this.modelPicker.trigger.hidden;
       this.$('model-name').textContent = model.name || model.id;
       const summary = [`${model.provider} / ${model.name || model.id}`];
-      for (const [field, levels, label] of [['thinking', capability.thinkingLevels || ['off'], 'Reasoning'], ['tier', capability.speedTiers || [], 'Speed']]) {
+      for (const [field, levels, label] of [['thinking', model.thinkingLevels || ['off'], 'Reasoning'], ['tier', model.speedTiers || [], 'Speed']]) {
         const control = this.$(field);
         const options = levels.join(',');
         if (field === 'tier') control.checked = settings.tier === 'fast';
@@ -720,7 +722,7 @@ export class PiConversation {
         if (supported) summary.push(indicator.title);
         control.title = label;
       }
-      const levels = (capability.thinkingLevels || []).filter(level => level !== 'off');
+      const levels = (model.thinkingLevels || []).filter(level => level !== 'off');
       const bars = this.$('thinking-name').querySelectorAll('rect');
       const depth = levels.length ? Math.ceil((levels.indexOf(settings.thinking) + 1) * bars.length / levels.length) : 0;
       bars.forEach((bar, index) => bar.classList.toggle('active', index < depth));

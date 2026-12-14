@@ -18,8 +18,9 @@ function showModels(id) {
   picker.select(id, (model?.name || id) + ' (unavailable)');
 }
 function showThinking(selected) {
-  $('tier').closest('label').hidden = !catalog.get(picker.value)?.speedTiers.includes('fast');
-  const levels = catalog.get(picker.value)?.thinkingLevels || [selected || 'off'];
+  const model = available.find(item => item.id === picker.value) || catalog.get(picker.value);
+  $('tier').closest('label').hidden = !model?.speedTiers.includes('fast');
+  const levels = model?.thinkingLevels || [selected || 'off'];
   $('thinking-field').hidden = levels.length < 2;
   $('thinking').replaceChildren(...levels.map(level => new Option(preferences.label(level), level)));
   if (levels.includes(selected)) $('thinking').value = selected;
@@ -46,6 +47,7 @@ async function refreshCatalog() {
     if (revision !== catalogRevision) return;
     available = result.connected ? result.models : bundled;
     showModels(picker.value);
+    showThinking($('thinking').value);
   } catch { /* Offline preferences remain editable. */ }
 }
 PiBrowser.subscribe(event => {
@@ -63,8 +65,10 @@ $('new-agent').onclick = () => {
 $('agent-form').onsubmit = async event => {
   event.preventDefault();
   const agent = config.items.find(item => item.id === $('profile').value);
+  const model = available.find(item => item.id === picker.value);
+  const tier = model ? ($('tier').checked && model.speedTiers.includes('fast') ? 'fast' : 'default') : agent.tier;
   Object.assign(agent, { name: $('name').value.trim(), instructions: $('instructions').value, modelId: picker.value,
-    thinking: $('thinking').value, tier: !$('tier').closest('label').hidden && $('tier').checked ? 'fast' : 'default', tools: ['ask', 'notes', 'delegate'].filter(tool => $(tool).checked) });
+    thinking: $('thinking').value, tier, tools: ['ask', 'notes', 'delegate'].filter(tool => $(tool).checked) });
   config.selected = agent.id;
   try { await saveProfiles(config); show(agent.id); $('status').textContent = 'Agent settings saved.'; }
   catch (error) { $('status').textContent = error.message; }

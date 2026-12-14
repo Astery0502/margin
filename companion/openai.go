@@ -12,6 +12,19 @@ import (
 	"time"
 )
 
+// Missing fields defer to the extension catalog. Empty lists explicitly disable a capability.
+type modelCapabilities struct {
+	Reasoning *[]struct {
+		Effort string `json:"effort"`
+	} `json:"supported_reasoning_levels,omitempty"`
+	Tiers *[]struct {
+		ID string `json:"id"`
+	} `json:"service_tiers,omitempty"`
+	Speeds  *[]string `json:"additional_speed_tiers,omitempty"`
+	Input   *[]string `json:"input_modalities,omitempty"`
+	Context int       `json:"context_window,omitempty"`
+}
+
 func (p provider) openAI(ctx context.Context, cmd command, send func(any) error) error {
 	switch cmd.Op {
 	case "status":
@@ -115,6 +128,7 @@ func (p provider) openAIRequest(ctx context.Context, cmd command, send func(any)
 	if op == "models" {
 		var list struct {
 			Models []struct {
+				modelCapabilities
 				Slug, Visibility string
 				Name             string `json:"display_name"`
 			}
@@ -124,13 +138,15 @@ func (p provider) openAIRequest(ctx context.Context, cmd command, send func(any)
 		}
 		ids := []string{}
 		names := map[string]string{}
+		capabilities := map[string]modelCapabilities{}
 		for _, m := range list.Models {
 			if m.Visibility == "list" && m.Slug != "" {
 				ids = append(ids, m.Slug)
 				names[m.Slug] = m.Name
+				capabilities[m.Slug] = m.modelCapabilities
 			}
 		}
-		return send(message{"connected": true, "modelIds": ids, "names": names})
+		return send(message{"connected": true, "modelIds": ids, "names": names, "capabilities": capabilities})
 	}
 	return streamFrames(res, send, "OpenAI")
 }

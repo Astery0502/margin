@@ -40,7 +40,7 @@ function directory(name, prefix, storageKey) {
     checkRevision();
     if (!result.connected) { await chrome.storage.local.remove(storageKey); return null; }
     const listing = { accountId: status.selected, generation: status.generation, expires: Date.now() + listingLifetime,
-      modelIds: result.modelIds, names: result.names || {} };
+      modelIds: result.modelIds, names: result.names || {}, capabilities: result.capabilities || {} };
     // Another browser may have switched the native account during the network request.
     const current = await nativeRequest(prefix + 'status');
     checkRevision();
@@ -74,9 +74,9 @@ export function unavailableModel(id) {
   return Object.assign(new Error(`${id} is no longer available. Choose another model before sending.`), { code: 'MODEL_UNAVAILABLE' });
 }
 
-export async function accountGeneration(modelId, provider = 'openai') {
+export async function authorizedListing(modelId, provider = 'openai') {
   const listing = await directories[provider].account();
   if (!listing) throw new Error(`Reconnect your ${provider === 'deepseek' ? 'DeepSeek' : 'ChatGPT'} account before sending.`);
   if (!listing.modelIds.includes(modelId)) throw unavailableModel(modelId);
-  return listing.generation;
+  return listing;
 }
